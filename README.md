@@ -1,40 +1,46 @@
 # Shadowbus
 
-**简体中文** | [English](README.en.md)
+**English** | [繁體中文](README.zh-TW.md) | [English source](README.en.md)
 
-Shadowverse 国际服的单机化与卡牌 Mod 工具，基于 BepInEx 6 开发。
+## Documentation
 
-本仓库同时提供可部署到 GitHub Pages 的[一体化 Web 配置编辑器](WebEditor/README.md)，
-支持用中文表单编辑 AIData、BossRush、CardMaster、Format 和 TwoPick 配置，并可直接
-读写本地 Mods 目录或导出完整 ZIP。
+- [Documentation hub](Docs/README.md)
+- [Mods and configuration](Mods/readme.md)
+- [Server and P2P networking](Server/README.md)
+- [WebEditor](WebEditor/README.md)
+- [LLM AI](LLMAI/README.md)
 
-## 功能
+An offline-play and card-modding toolkit for the international build of Shadowverse, built on BepInEx 6.
 
-- 单机模式：支持主界面、无限制卡组编辑、CPU 对战和开包动画。
-- 默认解锁全部卡牌、主战者皮肤、卡背与主界面背景，并在本地保存背景选择。
-- 无限制卡组：忽略职业、卡牌数量和卡组张数限制，也可以加入衍生卡。
-- 自定义练习：可指定对手卡组、职业、主战者和 AI CSV。
-- 卡牌 Mod：修改或新增卡牌，并支持自定义卡图、语音与文本。
-- 卡组列表热重载：进入卡组列表时重新加载 `CardMaster` 配置。
-- 主动技能：使用 `when_activate` 为场上随从添加“启动”按钮，可设置 PP 消费。
-- 自定义技能：复制卡牌信息与能力，或在保留自身能力的同时获得目标能力。
-- Socket.IO 房间对战：房主启动内嵌 Socket.IO 节点并生成加密连接码，另一名玩家粘贴连接码后通过原版实时网络加入房间。
+The repository also ships an [all-in-one web configuration editor](WebEditor/README.md) that can be deployed to GitHub Pages. It edits AIData, BossRush, CardMaster, Format and TwoPick configuration through forms, and can either read and write a local `Mods` directory or export a complete ZIP.
 
-目前仅支持无限制卡组，AI 强化仍在开发中。
+## Features
 
-## 安装
+- **Offline play** — home screen, Unlimited deck editing, CPU battles and pack-opening animations all work without a server.
+- **Everything unlocked** — all cards, leader skins, sleeves and home backgrounds are available by default, and the background choice is saved locally.
+- **Unlimited decks** — class, per-card and deck-size limits are ignored, and tokens can be added to a deck.
+- **Custom practice** — choose the opponent's deck, class, leader and AI CSV files.
+- **Card mods** — modify or add cards, including custom artwork, voices and text.
+- **Deck list hot reload** — `CardMaster` configuration is reloaded whenever you open the deck list.
+- **Active abilities** — `when_activate` adds an activate button to your followers on the field, with a configurable PP cost.
+- **Custom abilities** — copy a card's information and abilities, or gain a target's abilities while keeping your own.
+- **Socket.IO rooms** — the host runs an embedded Socket.IO node and generates an encrypted connection code; the other player joins through the stock realtime client.
 
-### 使用成品包
+Only Unlimited decks are supported for now. AI improvements are ongoing.
 
-从[百度网盘](https://pan.baidu.com/s/1iNJ7HMVR2cbV1aKvLzI2AA?pwd=7ejh)下载 BepInEx 和插件压缩包，解压到 Shadowverse 游戏根目录。
+## Installation
 
-### 手动安装
+### Prebuilt package
 
-1. 安装 BepInEx 6 Mono 32 位版本。
-2. 将 `Shadowbus.dll` 和 `Newtonsoft.Json.dll` 放入 `BepInEx/plugins/`。
-3. 将项目中的 `Mods` 文件夹复制到游戏根目录。
+Download the BepInEx and plugin archives from [Baidu Netdisk](https://pan.baidu.com/s/1iNJ7HMVR2cbV1aKvLzI2AA?pwd=7ejh) and extract them into the Shadowverse game root.
 
-安装后的主要目录如下：
+### Manual
+
+1. Install BepInEx 6 Mono, 32-bit.
+2. Put `Shadowbus.dll` and `Newtonsoft.Json.dll` into `BepInEx/plugins/`.
+3. Copy the repository's `Mods` folder into the game root.
+
+The resulting layout:
 
 ```text
 Shadowverse/
@@ -50,97 +56,115 @@ Shadowverse/
    └─ CardVoices/
 ```
 
-## 联机对战
+## P2P rooms
 
-联机对战功能正在开发中。实时传输已从自定义 TCP 切换为原版兼容的 Socket.IO over WebSocket；创建/加入房间仍由本地任务路由适配官方 HTTP API。
+Socket.IO room mode does not connect to the official servers and does not need a permanently hosted server of your own. While the game is running, the host temporarily listens on a Socket.IO WebSocket endpoint and serves the room flow and realtime message relay.
 
-## 增强日志
+Battle execution is Host-authoritative. The guest sends only an input request
+(play, evolution, fusion, attack, turn end, and selections); the host executes
+that request with the stock battle manager and returns stock-shaped
+`PlayActions`, turn-transition, and result packets for the guest to replay.
+Both installations exchange the private card/state baseline needed by the host
+at battle setup, then send compact authoritative state changes with each
+result. This is intended for trusted friend matches, not anti-cheat.
 
-Shadowbus 会在 BepInEx 的全局日志分发边界统一格式化日志，因此普通模块、Unity/BepInEx 转发日志和联机日志都会使用同一套格式。BepInEx 原有的 `[Level:Source]` 前缀只保留一次；等级颜色只在外部控制台输出边界应用，文本日志不会出现 ANSI 控制符。过长内容会按配置换行，并为前缀预留宽度。
+1. Both players install the same version of the game, of Shadowbus and of any card mod data.
+2. The host picks standard-constructed BO1 in the stock room screen and creates a room.
+3. The host clicks copy room number. The clipboard receives an encrypted connection code starting with `SVP1-`, not the short room number shown on screen.
+4. The guest pastes the full `SVP1-...` code into the connection-code field of the join dialog. The confirm button enables itself once the code validates.
+5. Both players choose a deck and ready up, then the battle starts through the stock room flow.
 
-增强日志默认另存为 `BepInEx/LogOutput-enhanced.log`，不会替换原始日志文件。卡牌 ID 如果能在当前 `CardMaster` 中解析，会附加卡名和费用；卡牌效果文本默认关闭，以避免普通日志过长。
+The connection code carries the host's address, Socket.IO port, BattleId and an integrity check. It is the password for that room, so do not publish it. Old codes stop working once the room closes or the game exits.
 
-配置文件中的 `[Logging]` 段：
+### Network requirements
 
-| 配置项 | 默认值 | 说明 |
+P2P mode provides no account service, room list, STUN hole punching or TURN relay. The two players must satisfy one of the following:
+
+- Both are on the same LAN, and the connection code carries the host's LAN address.
+- The host has an inbound-reachable public IPv4 and has opened the configured Socket.IO port in both the router and the system firewall.
+- Both have mutually reachable IPv6, the host sets the bind and advertised addresses to that IPv6, and the firewall is open.
+- Both join a virtual LAN such as Tailscale, ZeroTier or Radmin VPN first, and the connection code carries the host's virtual adapter address.
+
+If the host is behind carrier-grade NAT with no usable IPv6, a virtual LAN is required; a connection code alone cannot traverse that kind of NAT.
+
+After the first launch, the `[SocketIO]` section of this plugin's file under `BepInEx/config/` can be edited:
+
+- `BindAddress` — the local address the host listens on. Defaults to `0.0.0.0` for IPv4.
+- `AdvertisedAddress` — the address written into the connection code. When empty, an explicitly configured `BindAddress` is preferred, otherwise a local address of the same family is chosen automatically. Set it explicitly across the public internet or on a virtual LAN. When using IPv6, both entries must be IPv6 addresses.
+- `Port` — the Socket.IO port the host listens on, default `29600`.
+
+Currently supported: standard-constructed Open Room BO1 and Room Two Pick BO1 with custom rules. Not supported: HOF, Windfall, Avatar, stock Backdraft/Cube/Chaos Two Pick, BO3/BO5, spectating, reconnection, rewards and anti-cheat.
+
+Each JSON file under `Mods/TwoPick` is one two-pick mode selectable when creating a room, with `displayName` as the label. Both players draft locally; the host syncs the full ruleset to the guest, and the final decks then enter matchmaking. If the connection drops mid-battle, the player still online wins by default.
+
+Every game installation keeps its own player ID in `Mods/P2PIdentity.json` and its edited name, title, emblem and region in `Mods/Profile.json`. Do not copy a generated identity file to another player or to a second test instance.
+
+## Custom practice
+
+Go to **Solo > Battle** and click the ninth "custom deck" icon on the opponent class selection page. The setup page lets you choose:
+
+- The opponent's local Unlimited deck, class and any leader you own.
+- The stock AI preset, logic level and life total.
+- Custom Deck, Style and Emote CSV files.
+
+Custom CSV files go into `Mods/AIData/deck/`, `style/` and `emote/` respectively. Each file must keep the column layout of the corresponding stock CSV. Leaving an entry on "use stock preset" keeps the original AI data of the preset selected for that class. Files added while the setup page is open are picked up by the "refresh CSV" button.
+
+### Leader voices for the AI
+
+Supports custom leader voices. A ready-to-use file is provided at `Mods/AIData/emote/ai_emote_sample.csv`. See [Mods/AIData/README.md](Mods/AIData/README.md) for which voice numbers a skin actually has, and [Docs/AI_CSV_Guide.md](Docs/AI_CSV_Guide.md) for the full CSV syntax.
+
+### AI behaviour settings
+
+The `[AI]` section of the config file under `BepInEx/config/` controls how the AI handles cards the stock AI data never described:
+
+| Setting | Default | Meaning |
 | --- | --- | --- |
-| `EnhancedEnabled` | `true` | 启用全局增强格式和增强日志文件 |
-| `ShowCardDetails` | `true` | 将卡牌 ID 附加为“卡名 + 费用” |
-| `ShowCardEffects` | `false` | 附加卡牌效果和进化效果文本 |
-| `DetailedOnline` | `false` | 记录联机对战的详细消息；卡牌效果是否显示仍由 `ShowCardEffects` 控制 |
-| `AnsiColors` | `true` | 在 BepInEx 外部控制台中按日志等级使用真实控制台颜色；`Player.log` 和增强日志文件始终保持纯文本 |
-| `WrapWidth` | `140` | 单行最大字符数，设置为 `0` 关闭自动换行 |
-| `EnhancedFile` | `BepInEx/LogOutput-enhanced.log` | 增强日志路径；相对路径以游戏根目录为基准 |
+| `StallTimeoutSeconds` | `30` | Seconds the AI may make no progress before its turn is force ended. `0` disables. |
+| `UnknownCardPlayBonusMin` | `0.5` | Lowest play bonus given to a card with no AI data. |
+| `UnknownCardPlayBonusMax` | `1.5` | Highest such bonus. Set both to `0` to keep only the crash fix. |
+| `PriceUnpricedCards` | `true` | Score spells and amulets whose tags describe an effect but never give it a value. |
+| `RespectPlayLimitLocks` | `false` | Leave cards the stock data locked with a `playLimit` tag unpriced. |
+| `LowLifeHealThreshold` | `10` | Leader healing only scores at this much life or less. |
 
-`DetailedOnline=true` 适合复现联机问题；常规游玩建议关闭，以减少日志量和卡牌文本查询开销。
+## Card mods
 
-## 自定义练习
+Card patches live in `Mods/CardMaster/`:
 
-进入“单人 > 对战”，在对手职业选择页点击第九个“自定义卡组”图标。配置页可同时选择：
+- `.json` files are loaded; `.example` files are samples only.
+- With `newCard` set to `false`, the card matching `templateCardId` is modified.
+- With `newCard` set to `true`, a new card with `cardId` is created from `templateCardId`.
+- `intFields` changes numeric fields.
+- `intArrayFields` changes integer or enum array fields; card traits use `"Tribe": [trait enum values]`.
+- `stringChangeFields` replaces string fields such as abilities.
+- `stringAppendFields` appends to the original string.
+- `localizationFields` changes the card name, ability text and flavour text.
+- `voiceFiles` replaces card voices with local audio under `Mods/CardVoices/`.
 
-- 对手的本地无限制卡组、职业和已拥有主战者。
-- 原作 AI 预设、逻辑等级和生命上限。
-- 自定义 Deck、Style、Emote CSV。
+Opening the deck list hot-reloads the configuration. New cards should use an unused card ID. Artwork goes into `Mods/CardImages/` and is referenced through `ResourceCardId`.
 
-自定义 CSV 分别放入 `Mods/AIData/deck/`、`style/` 和 `emote/`。文件需要保持原作对应 CSV 的列格式；配置项留为“使用原作预设”时，会使用当前职业所选预设的原始 AI 数据。配置页打开后新增文件，可点击“刷新 CSV”重新扫描。
+- Base artwork is named `<ResourceCardId>.png`.
+- Evolved artwork is named `<ResourceCardId>_evo.png`; the base image is used when it is absent.
+- Patching an existing card applies to both its normal and animated versions while keeping each version's own identity fields.
+- `stringArrayFields` replaces `string[]` fields such as `SkillEffectPath`, `SkillSe` and `EvolEffectPath`.
+- `voiceFiles` accepts WAV, MP3, OGG, AIF and AIFF paths relative to `Mods/CardVoices/`. It has separate slots for play, evolve, attack, evolved attack, destroy, evolved destroy, and normal/evolved skill voices.
+- In-game card export writes card traits to `intArrayFields.Tribe`; for example, Officer is `[2]` and Machina is `[7]`.
 
-### AI 主战者语音
+The project ships these extensions:
 
-支持自定义主战者语音，`Mods/AIData/emote/ai_emote_sample.csv` 是一份可直接使用的现成文件。皮肤实际拥有哪些语音序号见 [Mods/AIData/README.md](Mods/AIData/README.md)，完整语法见 [Docs/AI_CSV_Guide.md](Docs/AI_CSV_Guide.md)。
-
-### AI 行为配置
-
-`BepInEx/config/` 下插件配置文件的 `[AI]` 段，控制 AI 如何处理原作 AI 数据没有描述的卡牌：
-
-| 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `StallTimeoutSeconds` | `30` | AI 无进展多少秒后强制结束回合，`0` 关闭 |
-| `UnknownCardPlayBonusMin` | `0.5` | 无 AI 数据卡牌的最低出牌加分 |
-| `UnknownCardPlayBonusMax` | `1.5` | 最高出牌加分，两项都填 `0` 则只保留防崩溃 |
-| `PriceUnpricedCards` | `true` | 是否按标签为「有模拟标签、无计分标签」的法术和护符折价 |
-| `RespectPlayLimitLocks` | `false` | 开启后，原作用 `playLimit` 锁定的卡牌跳过定价 |
-| `LowLifeHealThreshold` | `10` | 主战者回复只在该生命值及以下计分 |
-
-## 卡牌 Mod
-
-卡牌补丁位于 `Mods/CardMaster/`：
-
-- `.json` 文件会被加载，`.example` 文件仅作为示例。
-- `newCard` 为 `false` 时修改 `templateCardId` 对应的卡牌。
-- `newCard` 为 `true` 时以 `templateCardId` 为模板创建 `cardId` 对应的新卡。
-- `intFields` 修改数值字段。
-- `intArrayFields` 修改整数或枚举数组字段；卡牌类型使用 `"Tribe": [类型枚举值]`。
-- `stringChangeFields` 替换技能等字符串字段。
-- `stringAppendFields` 在原字符串后追加内容。
-- `localizationFields` 修改卡名、能力文本和背景文本。
-- `voiceFiles` 使用 `Mods/CardVoices/` 下的本地音频替换卡牌语音。
-
-修改配置后进入卡组列表即可热重载。新增卡牌应使用未占用的卡牌 ID；卡图放在 `Mods/CardImages/`，并通过 `ResourceCardId` 引用。
-
-- 进化前卡图命名为 `<ResourceCardId>.png`。
-- 进化后卡图命名为 `<ResourceCardId>_evo.png`；未提供时自动使用进化前卡图。
-- 修改已有卡牌时，补丁会同步应用到其普通版和闪卡版，同时保留两个版本各自的身份字段。
-- `stringArrayFields` 可用于替换 `SkillEffectPath`、`SkillSe`、`EvolEffectPath` 等 `string[]` 字段。
-- `foilEffectCardId` 可为闪卡指定原版卡牌的动态材质效果。可填写该来源卡的普通或闪卡 `CardId`；仅目标记录为 `IsFoil=true` 时生效，卡图仍使用目标卡自己的 `ResourceCardId` 和 PNG。来源与目标必须同为随从或同为法术/护符，且来源必须是原版已有卡。若同时制作普通版和闪卡版，为了让普通版不误用闪卡材质，两者必须使用不同的 `ResourceCardId`；共享资源 ID 时该覆盖会被禁用。只有单独制作一条闪卡记录时可以继续使用它自己的 `NormalCardId`。
-- `voiceFiles` 支持 WAV、MP3、OGG、AIF 和 AIFF，路径相对于 `Mods/CardVoices/`。可分别指定出场、进化、攻击、进化后攻击、破坏、进化后破坏及普通/进化技能语音；详细格式见 [CardMaster 指南](Mods/CardMaster/README.md#为卡牌指定本地语音)。
-- 游戏内导出卡牌数据时会把卡牌类型写入 `intArrayFields.Tribe`；例如士兵为 `[2]`、机械为 `[7]`。
-
-项目已提供以下扩展：
-
-| 关键词 | 用途 |
+| Keyword | Purpose |
 | --- | --- |
-| `when_activate` | 为己方场上随从提供主动发动时点；在 `SkillPreprocess` 中使用 `use_pp=N` 设置 PP 消费。 |
-| `skill_geminize` | 复制目标随从的名称、类型、身材、文本与全部技能，并清除自身除该技能外的技能。 |
-| `skill_acquire_skills` | 获得目标随从的全部技能与非身材 Buff，并保留自身技能；不会复制同类型技能或攻击力、生命值修正。 |
-| `skill_mirror` | 成为法术或单体能力的指定目标时，使对应效果对使用者的随机随从再生效一次。 |
+| `when_activate` | Adds an activation timing to your followers on the field. Use `use_pp=N` in `SkillPreprocess` to set the PP cost. |
+| `skill_geminize` | Copies the target follower's name, type, stats, text and every ability, and clears the user's own abilities apart from this one. |
+| `skill_acquire_skills` | Gains the target follower's abilities and non-stat buffs while keeping the user's own. Abilities of the same type and attack or defence modifiers are not copied. |
+| `skill_mirror` | When the user is chosen as the target of a spell or single-target ability, applies that effect once more to a random follower of the caster. |
 
-`skill_mirror` 支持 `all=true/false`、`include_self=true/false` 和 `ability=true/false`。前两项控制追加效果应用于随机一个或全部随从，以及镜像目标自身能否成为追加目标；`ability=true` 时，除法术外，其他明确指定本随从的单体能力也能触发，随机和群体效果不会触发。默认值依次为 `false`、`true` 和 `false`。
+`skill_mirror` accepts `all=true/false`, `include_self=true/false` and `ability=true/false`. The first two control whether the extra effect hits one random follower or all of them, and whether the mirroring target itself can be picked. With `ability=true`, single-target abilities that explicitly name this follower also trigger it, in addition to spells; random and area effects never do. The defaults are `false`, `true` and `false`.
 
-具体配置可参考 `Mods/CardMaster/` 下的示例和现有卡牌文件。更多技能时点说明见 [Mods/readme.md](Mods/readme.md)。
+See the samples and existing card files under `Mods/CardMaster/` for concrete configuration, and [Mods/readme.md](Mods/readme.md) for more ability timings.
 
-### CardMaster 攻击特效
+### CardMaster attack effects
 
-`attackEffectFields` 可设置卡牌攻击时的普通/进化两套演出数据。字段值均为 `[普通, 进化]`：`effectPath`（特效路径）、`se`（音效路径）、`moveType`（移动类型）、`effectEnginType`（引擎类型 `NONE`/`SHURIKEN`/`FLATOUT`/`SOLID`）和 `time`（时长）。字段留空时保留模板卡牌原值。
+`attackEffectFields` sets the normal and evolved attack presentation. Every value is `[normal, evolved]`: `effectPath`, `se`, `moveType`, `effectEnginType` (`NONE`/`SHURIKEN`/`FLATOUT`/`SOLID`) and `time`. Empty fields keep the template card's original value.
 
 ```json
 "attackEffectFields": {
@@ -152,16 +176,40 @@ Shadowbus 会在 BepInEx 的全局日志分发边界统一格式化日志，因�
 }
 ```
 
-## 构建
+## Building
 
 ```powershell
 dotnet build Shadowbus.sln
 ```
 
-构建产物位于 `bin/Debug/net46/Shadowbus.dll`。项目需要引用游戏的 `Assembly-CSharp.dll`；如果游戏安装位置不同，请调整 `Shadowbus.csproj` 中的 `HintPath`。
+The output is `bin/Debug/net46/Shadowbus.dll`. The project references the game's `Assembly-CSharp.dll`; adjust the `HintPath` entries in `Shadowbus.csproj` if the game is installed elsewhere.
 
-## 注意事项
+### Debug deployment and hot fixes
 
-- 本项目面向单机和 Mod 测试用途。
-- 修改卡牌配置前建议保留备份。
-- 正在进行的对局不会自动重建已生成的卡牌，测试配置时建议开始新对局。
+The plugin DLL is loaded into the game process when BepInEx starts. It cannot be safely replaced or unloaded while the game is running; a code change requires stopping the game, rebuilding, copying the DLL, and starting the game again.
+
+From the repository root, a manual debug deployment looks like this:
+
+```powershell
+dotnet build Shadowbus.sln --configuration Debug -p:GameRoot="C:\Path\To\Shadowverse"
+Copy-Item .\bin\Debug\net46\Shadowbus.dll `
+  "C:\Path\To\Shadowverse\BepInEx\plugins\Shadowbus.dll" -Force
+```
+
+Replace both paths with your game installation path. `GameRoot` is also available as an MSBuild property, so the project file does not need to be edited for each machine. If the game is still running, the copy may fail because the DLL is locked, or it may succeed without changing the assembly already loaded in memory. Restart the game after every code DLL change.
+
+For faster iteration without rebuilding the plugin, use the supported data hot reload paths:
+
+- `CardMaster` and deck data reload when the deck list opens.
+- `Format` reloads when the deck creation, deck list, deck editor, deck selection, or P2P format screens open.
+- `BossRush` reloads when its entry is opened.
+- AI CSV files can be rescanned with the custom-practice `refresh CSV` action.
+- WebEditor changes apply when the corresponding game screen is reopened.
+
+These reload paths update configuration and data only. Cards already instantiated in an active battle are not rebuilt, so start a new battle after changing card data. Use BepInEx logs for quick diagnostics; code-level fixes still require a game restart.
+
+## Notes
+
+- This project targets offline play and mod testing.
+- Back up your card configuration before editing it.
+- A battle already in progress does not rebuild cards that have been created, so start a new battle when testing configuration.

@@ -176,6 +176,30 @@ dotnet build Shadowbus.sln
 
 The output is `bin/Debug/net46/Shadowbus.dll`. The project references the game's `Assembly-CSharp.dll`; adjust the `HintPath` entries in `Shadowbus.csproj` if the game is installed elsewhere.
 
+### Debug deployment and hot fixes
+
+The plugin DLL is loaded into the game process when BepInEx starts. It cannot be safely replaced or unloaded while the game is running; a code change requires stopping the game, rebuilding, copying the DLL, and starting the game again.
+
+From the repository root, a manual debug deployment looks like this:
+
+```powershell
+dotnet build Shadowbus.sln --configuration Debug -p:GameRoot="C:\Path\To\Shadowverse"
+Copy-Item .\bin\Debug\net46\Shadowbus.dll `
+  "C:\Path\To\Shadowverse\BepInEx\plugins\Shadowbus.dll" -Force
+```
+
+Replace both paths with your game installation path. `GameRoot` is also available as an MSBuild property, so the project file does not need to be edited for each machine. If the game is still running, the copy may fail because the DLL is locked, or it may succeed without changing the assembly already loaded in memory. Restart the game after every code DLL change.
+
+For faster iteration without rebuilding the plugin, use the supported data hot reload paths:
+
+- `CardMaster` and deck data reload when the deck list opens.
+- `Format` reloads when the deck creation, deck list, deck editor, deck selection, or P2P format screens open.
+- `BossRush` reloads when its entry is opened.
+- AI CSV files can be rescanned with the custom-practice `refresh CSV` action.
+- WebEditor changes apply when the corresponding game screen is reopened.
+
+These reload paths update configuration and data only. Cards already instantiated in an active battle are not rebuilt, so start a new battle after changing card data. Use BepInEx logs for quick diagnostics; code-level fixes still require a game restart.
+
 ## Notes
 
 - This project targets offline play and mod testing.

@@ -7,6 +7,7 @@
     <Version>2.5.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <LangVersion>latest</LangVersion>
+    <GameRoot Condition="'$(GameRoot)' == ''">..\..\..\SteamLibrary\steamapps\common\Shadowverse</GameRoot>
     <RestoreAdditionalProjectSources>
       https://api.nuget.org/v3/index.json;
       https://nuget.bepinex.dev/v3/index.json;
@@ -33,11 +34,11 @@
 
   <ItemGroup>
     <Reference Include="Assembly-CSharp" Publicize="True">
-      <HintPath>..\..\..\SteamLibrary\steamapps\common\Shadowverse\Shadowverse_Data\Managed\Assembly-CSharp.dll</HintPath>
+      <HintPath>$(GameRoot)\Shadowverse_Data\Managed\Assembly-CSharp.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="Assembly-CSharp-firstpass">
-      <HintPath>..\..\..\SteamLibrary\steamapps\common\Shadowverse\Shadowverse_Data\Managed\Assembly-CSharp-firstpass.dll</HintPath>
+      <HintPath>$(GameRoot)\Shadowverse_Data\Managed\Assembly-CSharp-firstpass.dll</HintPath>
       <Private>False</Private>
     </Reference>
   </ItemGroup>

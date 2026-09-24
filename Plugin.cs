@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Shadowbus;
 
-[BepInPlugin("08c8e386-a794-442f-a98c-aec65a183898", "GeorgesZebit.Shadowbus", "2.5.1")]
+[BepInPlugin("08c8e386-a794-442f-a98c-aec65a183898", "PadoruPaodruu.Shadowbus", "2.5.1")]
 public class Plugin : BaseUnityPlugin
 {
     public static new ManualLogSource Logger;
@@ -190,7 +190,7 @@ public class Plugin : BaseUnityPlugin
 
         try
         {
-            var harmony = new Harmony("GeorgesZebit.Shadowbus");
+            var harmony = new Harmony("PadoruPaodruu.Shadowbus");
             Harmony.CreateAndPatchAll(typeof(DebugPatcher));
             Harmony.CreateAndPatchAll(typeof(DeckEdit));
             Harmony.CreateAndPatchAll(typeof(CardMasterPatcher));
