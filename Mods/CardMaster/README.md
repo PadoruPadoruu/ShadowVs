@@ -118,7 +118,19 @@ FoilCardId   = B
 
 `FoilCardId` 只是“指针”，不会凭空生成 `B`。`B` 必须在 CardMaster 中有对应记录。
 
-当前 Shadowbus 的 `newCard` 逻辑也只会新增一条记录；没有额外定义闪卡记录时，不会自动生成真正的闪卡版本。未填写 `BaseCardId/NormalCardId/FoilCardId` 时，new card 会按当前补丁逻辑使用新卡自身 ID 作为默认值。
+当前 Shadowbus 的 `newCard` 在创建普通卡时会**自动派生一条配套的闪卡记录**，无需手写第二条。派生规则：
+
+- 闪卡 ID 取普通版 ID `+1`，例如普通版 `999991000` 会得到闪卡 `999991001`。
+- 闪卡克隆自**模板卡自己的闪卡版本**（`templateCardId` 的 `FoilCardId`），因此会一并继承闪卡材质与卡图效果。
+- 闪卡的属性、技能与文本与该补丁完全一致。
+- 未填写 `BaseCardId/NormalCardId` 时，new card 会按当前补丁逻辑使用新卡自身 ID 作为默认值。
+
+以下情况**不会**自动生成闪卡：
+
+- 补丁里显式写了 `"IsFoil": true` —— 说明你在手工配对普通版与闪卡版，插件不介入。
+- 闪卡 ID（普通版 `+1`）已被占用，或已被同一批次的其他补丁声明。此时日志会输出 `gets no foil companion: card id ... is already claimed`。
+
+因此自制卡请成对预留 ID：`999991000` 配 `999991001`，`999991010` 配 `999991011`。若想完全手工控制两条记录，就显式写 `IsFoil` 并按第五节的写法配对。
 
 ## 四、推荐的自制卡 ID 方案
 
@@ -131,7 +143,7 @@ FoilCardId   = B
 选择 ID 时遵守以下规则：
 
 1. 在所有 CardMaster 数据中搜索，确认普通版和闪卡版都没有冲突。
-2. 普通版和闪卡版可以使用相邻 ID，例如 `999991000` 和 `999991001`，但必须显式填写关系字段，不要只依赖“末位加一”的猜测。
+2. 普通版和闪卡版使用相邻 ID，例如 `999991000` 和 `999991001`。自动配套功能正是按「普通版 `+1`」派生闪卡 ID 的，所以请按这个约定为每张自制卡预留成对的 ID。手工配对（显式写 `IsFoil`）时，关系字段必须显式填写，不要只依赖“末位加一”的猜测。
 3. 不要使用小于 `100` 的 ID；原版会把它们识别为职业/主战者卡。
 4. 避免使用原版特殊区间，例如 `910xxxxxx`、`930xxxxxx` 以及其他已经被游戏特殊逻辑占用的区间。
 5. 不要复用官方 `CardHashId`、`ResourceCardId` 或已存在的 CardId。
@@ -139,6 +151,9 @@ FoilCardId   = B
 ## 五、普通版 + 闪卡版示例
 
 下面示例创建一张普通版 `999991000` 和一张闪卡版 `999991001`。两者共用同一张卡图，但闪卡使用闪卡 Shader：
+
+> 这是**手工配对**写法：闪卡记录带了 `"IsFoil": true`，因此插件不会再自动派生闪卡。
+> 只想写普通版时，删掉第二条即可 —— 插件会自动按 ID `+1` 生成闪卡。
 
 ```json
 [
@@ -179,16 +194,20 @@ FoilCardId   = B
 ]
 ```
 
-如果闪卡需要独立卡图，把第二条记录的 `ResourceCardId` 改为另一个资源键，例如 `999991001`，并放置：
+如果闪卡需要独立卡图，把第二条记录的 `ResourceCardId` 改为另一个资源键，例如 `999991001`，并在这张卡的文件夹里各放一套图：
 
 ```text
-Mods/CardImages/999991000.png
-Mods/CardImages/999991000_evo.png
-Mods/CardImages/999991001.png
-Mods/CardImages/999991001_evo.png
+Mods/CardMaster/我的卡/
+├─ 我的卡.json
+├─ card.png          普通版
+├─ card_evo.png      普通版进化图
+├─ foil.png          闪卡版（用 imageFiles 声明）
+└─ foil_evo.png      闪卡版进化图
 ```
 
-如果没有 `_evo.png`，进化状态会回退使用普通卡图。
+同一张卡的两条记录若共用一个文件夹，约定名 `card.png` 会被两条记录共用，所以要分开就用 `imageFiles` 各自声明文件名，或者用 `<资源卡号>.png` 这种按卡号命名的写法。没有进化图时，进化状态会回退使用普通卡图。
+
+> 2.5.5 起资源统一放在卡自己的文件夹里，`Mods/CardImages/`、`Mods/CardVoices/` 已经不再创建也不再读取。完整的目录与命名规则见 `mod卡教程[2.5.5]/mod卡教程.md`。
 
 ## 六、只有普通版、不制作独立闪卡
 
@@ -245,10 +264,11 @@ WebEditor 也会使用内置卡表解析官方 CardId；打开当前 CardMaster 
 2. `NormalCardId` 和 `FoilCardId` 是否都指向真实存在的记录。
 3. 闪卡记录是否真的设置了 `IsFoil=true`。
 4. 普通版和闪卡版的 `BaseCardId` 是否一致。
-5. `ResourceCardId` 是否与 `Mods/CardImages` 文件名一致。
-6. 进化图是否使用 `<ResourceCardId>_evo.png` 命名。
+5. 卡图是否放在这张卡自己的文件夹里（`Mods/CardMaster/<卡文件夹>/`），文件名与 `imageFiles` 声明或约定名 `card.png` 对得上。
+6. 进化图是否叫 `card_evo.png`（或 `imageFiles.evolved` 指定的名字）；没放会回退用普通卡图。
 7. 是否误把 `templateCardId` 当成了新卡的最终 `CardId`。
 8. 是否复制了官方 `CardHashId`，导致外部编码冲突。
+9. 卡图时有时无、或者改一下卡牌数量才出现：那是「取卡面时那张卡所属的资源包还没进内存」。插件会在卡面拿不到材质时按需把包拉起来（每个包只发一次请求），并且**等加载回调确认之后再重试**，不会再像以前那样一发请求就记成"试过了"、导致那张卡一直空到界面重画。如果仍然反复出现，先看日志里有没有 `[Perf] loadArtBundle(...) took ... ms` 与 `asset not found`，再把 `Player.log` 发给维护者。
 
 ## 九、CardId 的常见数字规则（非强制约定）
 

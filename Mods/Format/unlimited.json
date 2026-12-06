@@ -1,6 +1,7 @@
 {
   "id": "unlimited",
   "displayName": "无限赛制",
+  "displayNameCht": "無限賽制",
   "deckSizeLimit": null,
   "sameCardLimit": null,
   "tokenCardTotalLimit": null,

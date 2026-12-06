@@ -14,7 +14,9 @@
       "skill": "(skill:draw)(timing:self_turn_start)(condition:{me.inplay.class.turn}=1)(target:character=me&target=deck&card_type=all&random_count=1)(option:none)(preprocess:remove_after_action=(count=1))",
       "special_ability_desc": "Increase maximum life by 5, recover 5 life, and draw 1 extra card on turn 1.",
       "max_life_change": 5,
-      "life_change": 5
+      "life_change": 5,
+      "special_ability_desc_chs": "最大生命值 +5，回复 5 点生命，并在第 1 回合额外抽 1 张牌。",
+      "special_ability_desc_cht": "最大生命值 +5，回復 5 點生命，並在第 1 回合額外抽 1 張牌。"
     },
     {
       "ability_id": 100011020,
@@ -22,7 +24,9 @@
       "skill": "(skill:draw)(timing:self_turn_start)(condition:{me.inplay.class.turn}=1)(target:character=me&target=deck&card_type=all&random_count=1)(option:none)(preprocess:remove_after_action=(count=1))",
       "special_ability_desc": "At the start of your first turn, draw 1 card.",
       "max_life_change": 0,
-      "life_change": 0
+      "life_change": 0,
+      "special_ability_desc_chs": "第 1 回合开始时，抽 1 张牌。",
+      "special_ability_desc_cht": "第 1 回合開始時，抽 1 張牌。"
     },
     {
       "ability_id": 100012010,
@@ -30,7 +34,9 @@
       "skill": "(skill:draw)(timing:self_turn_start)(condition:{me.inplay.class.turn}=1)(target:character=me&target=deck&card_type=all&random_count=2)(option:none)(preprocess:remove_after_action=(count=1))",
       "special_ability_desc": "At the start of your first turn, draw 2 cards.",
       "max_life_change": 0,
-      "life_change": 0
+      "life_change": 0,
+      "special_ability_desc_chs": "第 1 回合开始时，抽 2 张牌。",
+      "special_ability_desc_cht": "第 1 回合開始時，抽 2 張牌。"
     },
     {
       "ability_id": 100011030,
@@ -38,7 +44,9 @@
       "skill": "(skill:possess_ep_modifier)(timing:self_turn_start)(condition:{me.usable_ep}<=0&&evolvable_turn=true)(target:character=me&target=inplay&card_type=class)(option:add_ep=1)(preprocess:remove_after_action=(count=1))(effect_path:btl_ep_cure_1)(se_path:se_btl_ep_cure_1)(effect_move_type:DIRECT_EPPANEL_SELF)(engine_type:SHURIKEN)(effect_time:0.5)(effect_target_type:single)",
       "special_ability_desc": "Once per battle, recover 1 EP at the start of your turn when you have no usable EP.",
       "max_life_change": 0,
-      "life_change": 0
+      "life_change": 0,
+      "special_ability_desc_chs": "每场对战 1 次，当自己没有可用 EP 时，在自己回合开始时回复 1 点 EP。",
+      "special_ability_desc_cht": "每場對戰 1 次，當自己沒有可用 EP 時，在自己回合開始時回復 1 點 EP。"
     },
     {
       "ability_id": 100011040,
@@ -46,7 +54,9 @@
       "skill": "(skill:possess_ep_modifier)(timing:self_turn_start)(condition:{me.usable_ep}<=0&&evolvable_turn=true)(target:character=me&target=inplay&card_type=class)(option:add_ep=2)(preprocess:remove_after_action=(count=1))(effect_path:btl_ep_cure_1)(se_path:se_btl_ep_cure_1)(effect_move_type:DIRECT_EPPANEL_SELF)(engine_type:SHURIKEN)(effect_time:0.5)(effect_target_type:single)",
       "special_ability_desc": "Once per battle, recover 2 EP at the start of your turn when you have no usable EP.",
       "max_life_change": 0,
-      "life_change": 0
+      "life_change": 0,
+      "special_ability_desc_chs": "每场对战 1 次，当自己没有可用 EP 时，在自己回合开始时回复 2 点 EP。",
+      "special_ability_desc_cht": "每場對戰 1 次，當自己沒有可用 EP 時，在自己回合開始時回復 2 點 EP。"
     },
     {
       "ability_id": 100011050,
@@ -54,7 +64,9 @@
       "skill": "(skill:draw)(timing:self_turn_start)(condition:{me.inplay.class.turn}=1)(target:character=me&target=deck&card_type=all&random_count=1)(option:none)(preprocess:remove_after_action=(count=1)),(skill:possess_ep_modifier)(timing:self_turn_start)(condition:{me.usable_ep}<=0&&evolvable_turn=true)(target:character=me&target=inplay&card_type=class)(option:add_ep=1)(preprocess:remove_after_action=(count=1))(effect_path:btl_ep_cure_1)(se_path:se_btl_ep_cure_1)(effect_move_type:DIRECT_EPPANEL_SELF)(engine_type:SHURIKEN)(effect_time:0.5)(effect_target_type:single)",
       "special_ability_desc": "Draw 1 extra card on turn 1 and recover 1 EP once when depleted.",
       "max_life_change": 0,
-      "life_change": 0
+      "life_change": 0,
+      "special_ability_desc_chs": "第 1 回合额外抽 1 张牌；EP 用尽时回复 1 点 EP（每场对战 1 次）。",
+      "special_ability_desc_cht": "第 1 回合額外抽 1 張牌；EP 用盡時回復 1 點 EP（每場對戰 1 次）。"
     },
     {
       "ability_id": 107813031,
@@ -124,7 +136,7 @@
       "ability_id": 120334011,
       "is_foil": true,
       "skill": "(skill:cost_change)(timing:self_turn_start)(condition:character=me&{me.inplay.class.turn}>=5)(target:character=me&target=hand&card_type=all)(option:type=each_target&random_set_range=1:10)(preprocess:none)(effect_path:btl_class_attach_1)(se_path:se_btl_class_attach_1)(effect_move_type:DIRECT)(engine_type:SHURIKEN)(effect_time:0)(effect_target_type:SINGLE)",
-      "special_ability_desc": "自己的第5回合以及之後的回合開始時，使自己手牌中的全部卡片消費轉變為X。每1張手牌的X將個別指定，數值由1至10之中隨機選出。",
+      "special_ability_desc": "自己的第5回合以及之後的回合開始時，使自己手牌中的全部卡牌消費轉變為X。每1張手牌的X將個別指定，數值由1至10之中隨機選出。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -140,7 +152,7 @@
       "ability_id": 121134011,
       "is_foil": true,
       "skill": "(skill:play_count_change)(timing:self_turn_start)(condition:character=me)(target:character=me&target=inplay&card_type=class)(option:add_count=1)(preprocess:none)(effect_move_type:SKIP)(engine_type:SHURIKEN)(effect_time:1)",
-      "special_ability_desc": "每個自己的回合開始時，使本回合中已使用的卡片張數+1。",
+      "special_ability_desc": "每個自己的回合開始時，使本回合中已使用的卡牌張數+1。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -180,7 +192,7 @@
       "ability_id": 127841011,
       "is_foil": true,
       "skill": "(skill:pp_modifier)(timing:when_enhance)(condition:{me.enhance_card.all.count}>0)(target:character=me&target=inplay&card_type=class)(option:add_pp=2)(preprocess:none)(effect_path:btl_other_up)(se_path:se_btl_other_up)(effect_move_type:DIRECT)(engine_type:SHURIKEN)(effect_time:0)",
-      "special_ability_desc": "當自己以爆能強化效果使用卡片時，回復自己的PP 2點。",
+      "special_ability_desc": "當自己以爆能強化效果使用卡牌時，回復自己的PP 2點。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -204,7 +216,7 @@
       "ability_id": 128541021,
       "is_foil": true,
       "skill": "(skill:invoke_skill)(timing:when_play_other)(condition:character=me&target=played_card&card_type=unit_and_allfield&ability=when_play_no_select_and_burial_rite)(target:character=me&target=played_card&card_type=unit_and_allfield)(option:invoke_type=when_play_except_burial_rite)(preprocess:none)",
-      "special_ability_desc": "當自己使用「擁有包含葬送之入場曲能力的卡片」時，使該葬送之外的入場曲能力再發動1次。",
+      "special_ability_desc": "當自己使用「擁有包含葬送之入場曲能力的卡牌」時，使該葬送之外的入場曲能力再發動1次。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -236,7 +248,7 @@
       "ability_id": 721541021,
       "is_foil": true,
       "skill": "(skill:cost_change)(timing:when_evolve_other)(condition:character=me&target=evolution_card&card_type=unit&turn=self&{me.hand.all.count}>0)(target:character=me&target=hand&card_type=all&random_count=1)(option:add=-1)(preprocess:none)(effect_path:btl_other_up)(se_path:se_btl_other_up)(effect_move_type:DIRECT)(engine_type:SHURIKEN)(effect_time:0)",
-      "special_ability_desc": "自己的回合中，當自己的從者進化時，使自己手牌中的隨機1張卡片消費-1。",
+      "special_ability_desc": "自己的回合中，當自己的從者進化時，使自己手牌中的隨機1張卡牌消費-1。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -252,7 +264,7 @@
       "ability_id": 111041011,
       "is_foil": true,
       "skill": "(skill:update_deck)(timing:self_turn_start)(condition:character=me&{me.inplay.class.turn}=1)(target:none)(option:token_draw=900041120:900041070:900041130:900041080:900041100:900041090:900041110:900041060:900044040:900044050:900044060:900044070:900044020:?4&type=add)(preprocess:remove_after_action=(count=1)),(skill:token_draw)(timing:self_turn_start)(condition:character=me&{me.inplay.class.turn}=1)(target:none)(option:token_draw=900041120:900041070:900041130:900041080:900041100:900041090:900041110:900041060:900044040:900044050:900044060:900044070:900044020:?2)(preprocess:remove_after_action=(count=1))(effect_path:btl_other_up)(se_path:se_btl_other_up)(effect_move_type:DIRECT)(engine_type:SHURIKEN)(effect_time:0)",
-      "special_ability_desc": "由悲嘆冥河卡片之中，隨機增加不同的4張卡片到牌堆中，隨機增加不同的2張卡片到手牌中。",
+      "special_ability_desc": "由悲嘆冥河卡牌之中，隨機增加不同的4張卡牌到牌堆中，隨機增加不同的2張卡牌到手牌中。",
       "max_life_change": 0,
       "life_change": 0
     },
@@ -511,7 +523,7 @@
         "(skill:token_draw)(timing:self_turn_start)(condition:character=me&{me.destroyed_card_list.ability=when_destroy.count}>=10)(target:none)(option:token_draw=120531011)(preprocess:none)(effect_path:btl_other_up)(se_path:se_btl_other_up)(effect_move_type:DIRECT)(engine_type:SHURIKEN)(effect_time:0)",
         "(skill:cost_change)(timing:self_turn_start)(condition:character=me&{me.destroyed_card_list.ability=when_destroy.count}>=10)(target:character=me&target=skill_drew_card&card_type=all)(option:add=-4)(preprocess:none)"
       ],
-      "enemy_skill_desc": "自己的第1回合結束時，隨機將3張消費各不相同的從者卡由自己的牌堆召喚到戰場上，並將其全數破壞。每當自己的回合開始時，如果「這場對戰中，被破壞時擁有謝幕曲效果的自己的卡片」為10張以上，增加1張「異族魔境‧克里斯托福」到手牌中，使其消費-4。",
+      "enemy_skill_desc": "自己的第1回合結束時，隨機將3張消費各不相同的從者卡由自己的牌堆召喚到戰場上，並將其全數破壞。每當自己的回合開始時，如果「這場對戰中，被破壞時擁有謝幕曲效果的自己的卡牌」為10張以上，增加1張「異族魔境‧克里斯托福」到手牌中，使其消費-4。",
       "enemy_ai_id": 8001,
       "player_first_turn": null,
       "player_start_pp": 0,

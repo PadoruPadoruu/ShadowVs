@@ -129,21 +129,6 @@ namespace Shadowbus.Server.SocketIO
             }
         }
 
-        public void MarkDeliveredForTarget(
-            string roomId,
-            string targetPlayerId,
-            string eventName,
-            int sourceSequence)
-        {
-            lock (_sync)
-            {
-                if (_sessions.TryGetValue(roomId, out BattleSession session))
-                {
-                    session.MarkDeliveredForTarget(targetPlayerId, eventName, sourceSequence);
-                }
-            }
-        }
-
         public void Remove(string roomId)
         {
             if (string.IsNullOrEmpty(roomId))

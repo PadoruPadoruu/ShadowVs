@@ -15,14 +15,14 @@ namespace Shadowbus.Server.Room
         public string RoomId { get; }
         public string HostPlayerId { get; }
         public RoomState State { get; private set; }
-        public DateTime CreatedTime { get; }
         public RoomRules Rules { get; set; }
 
-        public event Action<Player> OnPlayerJoined;
-        public event Action<Player> OnPlayerLeft;
-        public event Action<Player> OnPlayerReady;
-        public event Action OnAllPlayersReady;
-        public event Action<RoomState, RoomState> OnStateChanged;
+        /// <summary>
+        /// 房主在准备界面选的先攻/后攻（客户端 RoomConnectController.FirstTurn 枚举：
+        /// 1=随机、2=房主先攻、3=房主后攻）。原版按钮点一次就等服务器回显才解锁，
+        /// 这个值在开战时决定双方的先后攻。
+        /// </summary>
+        public int FirstTurnSelection { get; set; } = 1;
 
         public GameRoom(string roomId, string hostPlayerId)
         {
@@ -31,7 +31,6 @@ namespace Shadowbus.Server.Room
 
             _players = new List<Player>();
             State = RoomState.Waiting;
-            CreatedTime = DateTime.UtcNow;
             Rules = new RoomRules();
 
             // 添加房主
@@ -57,21 +56,21 @@ namespace Shadowbus.Server.Room
                 // 检查房间状态
                 if (State != RoomState.Waiting)
                 {
-                    Plugin.Logger.LogWarning($"[GameRoom] Cannot join room {RoomId}: room is not waiting");
+                    Plugin.Logger.LogWarning($"[GameRoom] 无法加入房间 {RoomId}：房间不在等待状态");
                     return false;
                 }
 
                 // 检查房间是否已满
                 if (_players.Count >= 2)
                 {
-                    Plugin.Logger.LogWarning($"[GameRoom] Cannot join room {RoomId}: room is full");
+                    Plugin.Logger.LogWarning($"[GameRoom] 无法加入房间 {RoomId}：房间已满");
                     return false;
                 }
 
                 // 检查玩家是否已在房间中
                 if (_players.Any(p => p.PlayerId == playerId))
                 {
-                    Plugin.Logger.LogWarning($"[GameRoom] Player {playerId} is already in room {RoomId}");
+                    Plugin.Logger.LogWarning($"[GameRoom] 玩家 {playerId} 已在房间 {RoomId} 中");
                     return false;
                 }
 
@@ -84,9 +83,7 @@ namespace Shadowbus.Server.Room
                 };
                 _players.Add(player);
 
-                Plugin.Logger.LogInfo($"[GameRoom] Player {playerId} joined room {RoomId}");
-                OnPlayerJoined?.Invoke(player);
-
+                Plugin.Logger.LogInfo($"[GameRoom] 玩家 {playerId} 加入房间 {RoomId}");
                 return true;
             }
         }
@@ -104,9 +101,7 @@ namespace Shadowbus.Server.Room
 
                 _players.Remove(player);
 
-                Plugin.Logger.LogInfo($"[GameRoom] Player {playerId} left room {RoomId}");
-                OnPlayerLeft?.Invoke(player);
-
+                Plugin.Logger.LogInfo($"[GameRoom] 玩家 {playerId} 离开房间 {RoomId}");
                 return true;
             }
         }
@@ -114,7 +109,7 @@ namespace Shadowbus.Server.Room
         /// <summary>
         /// Marks a socket as disconnected while retaining its logical player
         /// slot and profile for a subsequent native Socket.IO reconnect.
-        /// Unlike RemovePlayer this does not raise OnPlayerLeft.
+        /// Unlike RemovePlayer this keeps the seat occupied.
         /// </summary>
         public bool MarkPlayerDisconnected(string playerId)
         {
@@ -125,7 +120,7 @@ namespace Shadowbus.Server.Room
                     return false;
 
                 player.IsReady = false;
-                Plugin.Logger.LogInfo($"[GameRoom] Player {playerId} disconnected from room {RoomId}; slot retained");
+                Plugin.Logger.LogInfo($"[GameRoom] 玩家 {playerId} 与房间 {RoomId} 断开连接；保留席位");
                 return true;
             }
         }
@@ -143,16 +138,7 @@ namespace Shadowbus.Server.Room
 
                 player.IsReady = isReady;
 
-                Plugin.Logger.LogInfo($"[GameRoom] Player {playerId} ready state: {isReady}");
-                OnPlayerReady?.Invoke(player);
-
-                // 检查是否所有玩家都准备好了
-                if (_players.Count == 2 && _players.All(p => p.IsReady))
-                {
-                    Plugin.Logger.LogInfo($"[GameRoom] All players ready in room {RoomId}");
-                    OnAllPlayersReady?.Invoke();
-                }
-
+                Plugin.Logger.LogInfo($"[GameRoom] 玩家 {playerId} 准备状态：{isReady}");
                 return true;
             }
         }
@@ -180,17 +166,6 @@ namespace Shadowbus.Server.Room
         }
 
         /// <summary>
-        /// 获取玩家数量
-        /// </summary>
-        public int GetPlayerCount()
-        {
-            lock (_playerLock)
-            {
-                return _players.Count;
-            }
-        }
-
-        /// <summary>
         /// 改变房间状态
         /// </summary>
         public void ChangeState(RoomState newState)
@@ -198,8 +173,7 @@ namespace Shadowbus.Server.Room
             var oldState = State;
             State = newState;
 
-            Plugin.Logger.LogInfo($"[GameRoom] Room {RoomId} state changed: {oldState} -> {newState}");
-            OnStateChanged?.Invoke(oldState, newState);
+            Plugin.Logger.LogInfo($"[GameRoom] 房间 {RoomId} 状态变更：{oldState} -> {newState}");
         }
 
         /// <summary>

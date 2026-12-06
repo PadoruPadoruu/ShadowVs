@@ -1,307 +1,117 @@
 using System;
-using System.IO;
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
-using Newtonsoft.Json;
-using Shadowbus.Server.Room;
 
 namespace Shadowbus.Server.Network
 {
     /// <summary>
-    /// 房间连接码生成和解析
+    /// 对战室 ID 与联机凭证。
+    ///
+    /// 入房格式只有一个：6 位数字对战室 ID（如 944602）。
+    ///
+    /// 安全模型（动态种子，两阶段）：
+    ///   - 每房战斗网密钥由 CSPRNG 随机生成，绝不入包体、绝不从房号派生，
+    ///     随房间创建而生、随房间销毁而亡；
+    ///   - 客机凭 6 位房号经"发现网"向房主服务器 /sbjoin 端点（按 IP 限速）
+    ///     领取密钥后进战斗网——包体内只有发现网凭证，没有任何房间密钥；
+    ///   - 6 位房号只是"门牌"，枚举 90 万房号被限速拉到不可行。
     /// </summary>
     public static class ConnectionCode
     {
-        private const string Prefix = "SV-";
-        private const int ChecksumLength = 4;
+        /// <summary>旧版数字房号长度（8 位，兼容仍收）。</summary>
+        public const int NumericRoomIdLength = 8;
+
+        /// <summary>对战室 ID 长度：6 位数字（90 万组合，首位非 0）。</summary>
+        public const int RoomIdLength = 6;
 
         /// <summary>
-        /// 生成房间码
+        /// 战斗网内房主固定虚拟 IP（每房独立网络，.1 恒为房主）。
+        /// 用 10.126.200.0/24 而不是 EasyTier 的默认 10.126.126.0/24：发现网（DHCP）
+        /// 的默认地址池恰好也是 10.126.126.0/24，实测会把 10.126.126.2 发给客机的
+        /// 发现网适配器，与战斗网静态 IP 撞车——插件会把它误判成「战斗网就绪」，
+        /// 路由也可能落到错误的适配器上（2026-10-05 联机失败根因之一）。
         /// </summary>
-        /// <param name="serverIp">服务器 IP 地址</param>
-        /// <param name="port">服务器端口</param>
-        /// <param name="roomId">房间 ID</param>
-        /// <returns>房间码，格式：SV-XXXXXXXX-XXXX</returns>
-        public static string Generate(string serverIp, int port, string roomId)
-        {
-            return Generate(serverIp, port, roomId, null);
-        }
+        public const string HostVirtualIp = "10.126.200.1";
+
+        /// <summary>战斗网内客机固定虚拟 IP。</summary>
+        public const string GuestVirtualIp = "10.126.200.2";
+
+        /// <summary>随机凭证字符表（Base32，不含 0/1/O/I 以免混淆）。</summary>
+        public const string RandomAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+        /// <summary>临时网密钥长度（Base32 字符）。</summary>
+        public const int NetworkSecretLength = 12;
 
         /// <summary>
-        /// Generates a room code and embeds the host profile so a guest can
-        /// populate the original enter-room response before its WebSocket is
-        /// established. Older codes without this field remain valid.
+        /// 校验对战室 ID：6 位数字（旧版 8 位亦兼容），首位非 0。
         /// </summary>
-        public static string Generate(string serverIp, int port, string roomId, global::Shadowbus.P2PProfile hostProfile)
+        public static bool IsValidRoomId(string roomId)
         {
-            return Generate(serverIp, port, roomId, hostProfile, null);
-        }
-
-        public static string Generate(
-            string serverIp,
-            int port,
-            string roomId,
-            global::Shadowbus.P2PProfile hostProfile,
-            RoomRules roomRules)
-        {
-            if (string.IsNullOrEmpty(serverIp))
-                throw new ArgumentException("Server IP cannot be empty", nameof(serverIp));
-            if (port <= 0 || port > 65535)
-                throw new ArgumentException("Invalid port number", nameof(port));
             if (string.IsNullOrEmpty(roomId))
-                throw new ArgumentException("Room ID cannot be empty", nameof(roomId));
-
-            try
-            {
-                // 创建连接数据
-                var data = new ConnectionData
-                {
-                    ServerIp = serverIp,
-                    Port = port,
-                    RoomId = roomId,
-                    Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                    HostProfile = hostProfile,
-                    RoomRules = roomRules
-                };
-
-                // 序列化为 JSON
-                string json = JsonConvert.SerializeObject(data);
-                byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
-
-                // 压缩
-                byte[] compressed = Compress(jsonBytes);
-
-                // Base32 编码（比 Base64 更适合手动输入）
-                string encoded = Base32Encode(compressed);
-
-                // 计算校验和
-                string checksum = CalculateChecksum(encoded);
-
-                // 生成最终房间码
-                return $"{Prefix}{encoded}-{checksum}";
-            }
-            catch (Exception ex)
-            {
-                Plugin.Logger.LogError($"[ConnectionCode] Generate error: {ex.Message}");
-                throw;
-            }
-        }
-
-        /// <summary>
-        /// 解析房间码
-        /// </summary>
-        public static bool TryParse(string code, out ConnectionData data, out string error)
-        {
-            data = null;
-            error = null;
-
-            if (string.IsNullOrEmpty(code))
-            {
-                error = "Connection code is empty";
                 return false;
-            }
-
-            try
-            {
-                // 去除空白字符
-                code = code.Trim();
-
-                // 验证前缀
-                if (!code.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    error = "Invalid connection code format (missing prefix)";
-                    return false;
-                }
-
-                // 移除前缀
-                code = code.Substring(Prefix.Length);
-
-                // 分离编码和校验和
-                string[] parts = code.Split('-');
-                if (parts.Length != 2)
-                {
-                    error = "Invalid connection code format (missing checksum)";
-                    return false;
-                }
-
-                string encoded = parts[0];
-                string checksum = parts[1];
-
-                // 验证校验和
-                string calculatedChecksum = CalculateChecksum(encoded);
-                if (!checksum.Equals(calculatedChecksum, StringComparison.OrdinalIgnoreCase))
-                {
-                    error = "Connection code checksum verification failed";
-                    return false;
-                }
-
-                // Base32 解码
-                byte[] compressed = Base32Decode(encoded);
-
-                // 解压缩
-                byte[] jsonBytes = Decompress(compressed);
-
-                // 反序列化
-                string json = Encoding.UTF8.GetString(jsonBytes);
-                data = JsonConvert.DeserializeObject<ConnectionData>(json);
-
-                // 验证数据完整性
-                if (data == null || string.IsNullOrEmpty(data.ServerIp) ||
-                    data.Port <= 0 || string.IsNullOrEmpty(data.RoomId))
-                {
-                    error = "Connection code contains invalid data";
-                    return false;
-                }
-
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = $"Failed to parse connection code: {ex.Message}";
+            if (roomId.Length != RoomIdLength && roomId.Length != NumericRoomIdLength)
                 return false;
+            if (roomId[0] < '1' || roomId[0] > '9')
+                return false;
+            foreach (char c in roomId)
+            {
+                if (c < '0' || c > '9')
+                    return false;
             }
+            return true;
         }
 
         /// <summary>
-        /// 压缩数据
+        /// 生成「5 位随机数 + 末位节点号」的 6 位对战室 ID：末位 0-9 是双方共同
+        /// 的会合节点位（0=GitHub 海外，1-9=国内社区节点），房主建房时按当时
+        /// 最优节点选定，客机凭同一末位连同一个节点——会合点编码在共享码内，
+        /// 天然保证相遇。
         /// </summary>
-        private static byte[] Compress(byte[] data)
+        public static string GenerateRoomId(int nodeSlot)
         {
-            using (var output = new MemoryStream())
-            {
-                using (var gzip = new GZipStream(output, CompressionMode.Compress))
-                {
-                    gzip.Write(data, 0, data.Length);
-                }
-                return output.ToArray();
-            }
+            if (nodeSlot < 0 || nodeSlot > 9)
+                nodeSlot = 1;
+            byte[] bytes = new byte[4];
+            using (var rng = RandomNumberGenerator.Create())
+                rng.GetBytes(bytes);
+            uint value = BitConverter.ToUInt32(bytes, 0) % 90000u + 10000u;
+            return value.ToString() + nodeSlot.ToString();
         }
 
-        /// <summary>
-        /// 解压缩数据
-        /// </summary>
-        private static byte[] Decompress(byte[] data)
+        /// <summary>生成一串随机 Base32 字符（用于每房网络密钥等凭证）。</summary>
+        public static string RandomToken(int length)
         {
-            using (var input = new MemoryStream(data))
-            using (var output = new MemoryStream())
-            using (var gzip = new GZipStream(input, CompressionMode.Decompress))
-            {
-                gzip.CopyTo(output);
-                return output.ToArray();
-            }
+            byte[] bytes = new byte[length];
+            using (var rng = RandomNumberGenerator.Create())
+                rng.GetBytes(bytes);
+            var result = new char[length];
+            for (int i = 0; i < length; i++)
+                result[i] = RandomAlphabet[bytes[i] % RandomAlphabet.Length];
+            return new string(result);
         }
 
-        /// <summary>
-        /// Base32 编码（使用 RFC 4648 标准字母表，不含 0、1、O、I 以避免混淆）
-        /// </summary>
-        private static string Base32Encode(byte[] data)
+        /// <summary>战斗网名：由房号确定（公开无妨，随机密钥才是门）。</summary>
+        public static string RoomNetworkName(string roomId)
         {
-            const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            StringBuilder result = new StringBuilder();
-
-            int bits = 0;
-            int bitCount = 0;
-
-            foreach (byte b in data)
-            {
-                bits = (bits << 8) | b;
-                bitCount += 8;
-
-                while (bitCount >= 5)
-                {
-                    bitCount -= 5;
-                    int index = (bits >> bitCount) & 0x1F;
-                    result.Append(alphabet[index]);
-                }
-            }
-
-            if (bitCount > 0)
-            {
-                int index = (bits << (5 - bitCount)) & 0x1F;
-                result.Append(alphabet[index]);
-            }
-
-            return result.ToString();
+            return "SBR" + roomId.Trim();
         }
 
-        /// <summary>
-        /// Base32 解码
-        /// </summary>
-        private static byte[] Base32Decode(string encoded)
+        /// <summary>发现网密钥：包体内置（仅保护发现网的入网门槛，不保护房间）。</summary>
+        public static string LobbyNetworkSecret()
         {
-            const string alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            encoded = encoded.ToUpperInvariant();
-
-            using (var output = new MemoryStream())
+            byte[] hash;
+            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes("Shadowbus.RoomDerivation.v1")))
+                hash = hmac.ComputeHash(Encoding.ASCII.GetBytes("lobby=v1"));
+            var result = new char[NetworkSecretLength];
+            for (int i = 0; i < NetworkSecretLength; i++)
             {
-                int bits = 0;
-                int bitCount = 0;
-
-                foreach (char c in encoded)
-                {
-                    int index = alphabet.IndexOf(c);
-                    if (index < 0)
-                        throw new ArgumentException($"Invalid Base32 character: {c}");
-
-                    bits = (bits << 5) | index;
-                    bitCount += 5;
-
-                    if (bitCount >= 8)
-                    {
-                        bitCount -= 8;
-                        output.WriteByte((byte)(bits >> bitCount));
-                        bits &= (1 << bitCount) - 1;
-                    }
-                }
-
-                return output.ToArray();
+                int bitIndex = i * 5;
+                int value = hash[bitIndex / 8] >> (bitIndex % 8);
+                if (bitIndex % 8 + 5 > 8)
+                    value |= hash[bitIndex / 8 + 1] << (8 - bitIndex % 8);
+                result[i] = RandomAlphabet[value & 0x1F];
             }
+            return new string(result);
         }
-
-        /// <summary>
-        /// 计算校验和（使用 CRC32）
-        /// </summary>
-        private static string CalculateChecksum(string data)
-        {
-            byte[] bytes = Encoding.ASCII.GetBytes(data);
-            uint crc = CalculateCrc32(bytes);
-            return crc.ToString("X4"); // 4 位十六进制
-        }
-
-        /// <summary>
-        /// CRC32 计算
-        /// </summary>
-        private static uint CalculateCrc32(byte[] data)
-        {
-            uint crc = 0xFFFFFFFF;
-
-            foreach (byte b in data)
-            {
-                crc ^= b;
-                for (int i = 0; i < 8; i++)
-                {
-                    if ((crc & 1) != 0)
-                        crc = (crc >> 1) ^ 0xEDB88320;
-                    else
-                        crc >>= 1;
-                }
-            }
-
-            return ~crc;
-        }
-    }
-
-    /// <summary>
-    /// 连接数据
-    /// </summary>
-    public class ConnectionData
-    {
-        public string ServerIp { get; set; }
-        public int Port { get; set; }
-        public string RoomId { get; set; }
-        public long Timestamp { get; set; }
-        public global::Shadowbus.P2PProfile HostProfile { get; set; }
-        public RoomRules RoomRules { get; set; }
     }
 }

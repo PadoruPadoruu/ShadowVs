@@ -29,6 +29,9 @@ namespace Shadowbus.Server.SocketIO
         {
             isBinary = false;
             payload = null;
+            // 单帧上限 16MB 之下还要限制"整条消息"：fin=0 的分片会在下面
+            // while 里无限累加，不设总上限就是一条递归分片打满内存。
+            const long MaxMessageBytes = 32L * 1024L * 1024L;
             using (var message = new MemoryStream())
             {
                 bool firstFrame = true;
@@ -49,6 +52,8 @@ namespace Shadowbus.Server.SocketIO
                         length = ReadUInt64NetworkOrder();
                     if (length > 16UL * 1024UL * 1024UL)
                         throw new InvalidDataException("WebSocket frame exceeds 16 MB");
+                    if (message.Length + (long)length > MaxMessageBytes)
+                        throw new InvalidDataException("WebSocket message exceeds 32 MB");
 
                     byte[] mask = masked ? ReadBytes(4) : null;
                     byte[] frame = ReadBytes((int)length);

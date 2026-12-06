@@ -20,6 +20,16 @@ namespace Shadowbus.Server.SocketIO
         private PendingBinaryEvent _pendingBinary;
         private int _closed;
 
+        /// <summary>服务端向客户端广告的 Engine.IO 心跳间隔（毫秒）。</summary>
+        private const int PingIntervalMs = 10000;
+
+        /// <summary>
+        /// 服务端向客户端广告的心跳超时（毫秒）。客户端在
+        /// <see cref="PingIntervalMs"/> + 本值之内没收到 ping 才认为连接已死。
+        /// 见 <see cref="Start"/> 里的说明：放小会让慢主机上的客机周期性掉线。
+        /// </summary>
+        private const int PingTimeoutMs = 20000;
+
         internal SocketIoConnection(RawWebSocket socket, string query, SocketIoServer server)
         {
             _socket = socket ?? throw new ArgumentNullException(nameof(socket));
@@ -37,18 +47,62 @@ namespace Shadowbus.Server.SocketIO
         internal JToken LastProfile { get; set; }
         public bool IsOpen => Volatile.Read(ref _closed) == 0 && _socket.IsOpen;
 
+        /// <summary>
+        /// 最后一次从这个连接收到任何数据的时刻（UTC）。
+        ///
+        /// 客户端每 2 秒就会和服务器对一次 Engine.IO 心跳（它收到我们的 ping 会回 pong，
+        /// 自己也会发 ping），战斗里还有每 5 秒一次的 Gungnir。所以这个时间戳是很可靠的
+        /// 存活指示：**已经建立了连接、但对端悄悄消失（拔网线、VPN 掉线、进程被杀，
+        /// 没有 FIN/RST）时，TCP 层不会告诉我们，只有这里能看出来。**
+        /// </summary>
+        public DateTime LastReceivedUtc { get; private set; } = DateTime.UtcNow;
+
+        /// <summary>
+        /// 这次关闭是"被重连的新连接顶掉"（对端其实还活着，只是旧 socket 哑了）。
+        /// 置位时服务器**不要**按掉线处理：不标记玩家断线、也不结算对局。
+        /// </summary>
+        internal bool SupersededByReconnect { get; set; }
+
+        /// <summary>这个连接静默了多少秒。</summary>
+        public double IdleSeconds => (DateTime.UtcNow - LastReceivedUtc).TotalSeconds;
+
+        internal void MarkReceived()
+        {
+            LastReceivedUtc = DateTime.UtcNow;
+        }
+
+        /// <summary>日志用的一行摘要（谁、什么角色、静默多久）。</summary>
+        internal string Describe()
+        {
+            string role = string.IsNullOrEmpty(BattleId)
+                ? "unbound"
+                : (IsHost ? "host" : "guest");
+            return $"{SessionId} role={role} player={PlayerId ?? "<none>"} idle={IdleSeconds:F1}s";
+        }
+
         internal event Action<SocketIoConnection, string, JToken, byte[], int?> PacketReceived;
         internal event Action<SocketIoConnection, string> Closed;
 
         internal void Start()
         {
             // The bundled BestHTTP transport hard-codes EIO=4.
+            //
+            // 2026-10-12 事故：这里原本广告 pingInterval=2000 / pingTimeout=5000，
+            // 也就是说客户端只要 7 秒收不到服务器的 ping 就判定连接已死，自己发
+            // `41`（socket.io DISCONNECT）再自动重连。而服务端跑在虚拟机上，主机
+            // 客户端一旦做一次 UI 资源重载（实测有 200ms 级主线程停顿）或 GC，
+            // 心跳线程就可能晚发 —— 客机于是周期性掉线重连。掉线瞬间对端会收到
+            // `alive` 的 `ocs=OFFLINE`，其客户端立刻上报「对手掉线」的 JudgeResult，
+            // 10 秒重连宽限期被整个绕过 ⇒ 表现就是「瞬间断连然后自动投降」。
+            //
+            // 现在放宽到 socket.io 默认量级：客户端可容忍 30 秒静默。真正的死连接
+            // 由服务端自己的 IdleSeconds/DeadConnectionSeconds 判定，不依赖这里。
             SendText("0" + JsonConvert.SerializeObject(new
             {
                 sid = SessionId,
                 upgrades = new string[0],
-                pingInterval = 2000,
-                pingTimeout = 5000
+                pingInterval = PingIntervalMs,
+                pingTimeout = PingTimeoutMs
             }));
 
             // Open the default Socket.IO namespace.
@@ -115,7 +169,7 @@ namespace Shadowbus.Server.SocketIO
             }
             catch (Exception ex)
             {
-                Plugin.Logger.LogWarning($"[SocketIO] Binary event send failed ({SessionId}): {ex.Message}");
+                Plugin.Logger.LogWarning($"[SocketIO] 二进制事件发送失败 ({SessionId})：{ex.Message}");
                 Close("send_failed");
                 return false;
             }
@@ -127,8 +181,8 @@ namespace Shadowbus.Server.SocketIO
             if (!IsOpen)
                 return;
 
-            Plugin.Logger.LogInfo(
-                $"[SocketIO] OUT ack to {SessionId} role={(IsHost ? "host" : "guest")}, packetId={packetId}");
+            Plugin.LogProtocolTrace(
+                $"[SocketIO] OUT ack 发往 {SessionId} role={(IsHost ? "host" : "guest")}, packetId={packetId}");
 
             var packet = new JArray();
             if (payload != null)
@@ -152,13 +206,23 @@ namespace Shadowbus.Server.SocketIO
             }
             catch (Exception ex)
             {
-                Plugin.Logger.LogWarning($"[SocketIO] Text send failed ({SessionId}): {ex.Message}");
+                Plugin.Logger.LogWarning($"[SocketIO] 文本发送失败 ({SessionId})：{ex.Message}");
                 Close("send_failed");
             }
         }
 
+        private int _aliveLogCounter;
+
         private void LogOutgoingBinary(string eventName, byte[] payload)
         {
+            // alive/Gungnir 心跳每几秒一次，全量打印会把诊断信息淹没——
+            // 每连接只记第 1 条和之后每 12 条（约 1 分钟一条）。
+            if (string.Equals(eventName, "alive", StringComparison.Ordinal))
+            {
+                _aliveLogCounter++;
+                if (_aliveLogCounter % 12 != 1)
+                    return;
+            }
             if (SocketIoPayloadCodec.TryDecodeQuiet(
                     payload,
                 out Newtonsoft.Json.Linq.JToken message,
@@ -168,16 +232,16 @@ namespace Shadowbus.Server.SocketIO
                 string fields = SocketIoPayloadCodec.DescribeSequenceFields(message, sequence);
                 string structure = SocketIoPayloadCodec.DescribeBattleStructure(message);
                 string hiddenStructure = SocketIoPayloadCodec.DescribeHiddenConditionStructure(uri, message);
-                Plugin.Logger.LogInfo(
-                    $"[SocketIO] OUT {eventName} {uri ?? "<unknown>"} to {SessionId} " +
+                Plugin.LogProtocolTrace(
+                    $"[SocketIO] OUT {eventName} {uri ?? "<unknown>"} 发往 {SessionId} " +
                     $"role={(IsHost ? "host" : "guest")}, seq={sequence}, fields={fields}, " +
                     $"shape={structure}, bytes={payload.Length}" +
                     (string.IsNullOrEmpty(hiddenStructure) ? string.Empty : ", hidden=" + hiddenStructure));
             }
             else
             {
-                Plugin.Logger.LogInfo(
-                    $"[SocketIO] OUT {eventName} <opaque> to {SessionId} " +
+                Plugin.LogProtocolTrace(
+                    $"[SocketIO] OUT {eventName} <opaque> 发往 {SessionId} " +
                     $"role={(IsHost ? "host" : "guest")}, bytes={payload.Length}");
             }
         }
@@ -186,9 +250,11 @@ namespace Shadowbus.Server.SocketIO
         {
             // Engine.IO v4 servers send a ping at the advertised interval.
             // The stock client answers with a pong (packet 3).
+            // 间隔必须与 <see cref="Start"/> 里广告给客户端的 PingIntervalMs 一致，
+            // 否则客户端会按自己算出来的超时把连接判死。
             while (!_stop.IsCancellationRequested && IsOpen)
             {
-                if (_stop.Token.WaitHandle.WaitOne(2000))
+                if (_stop.Token.WaitHandle.WaitOne(PingIntervalMs))
                     break;
                 SendText("2");
             }
@@ -202,6 +268,9 @@ namespace Shadowbus.Server.SocketIO
                 {
                     if (!_socket.TryReceive(out bool isBinary, out byte[] payload))
                         return;
+
+                    // 任何收到的字节都算"对端还活着"（含 Engine.IO 的 ping/pong 与心跳）。
+                    MarkReceived();
 
                     if (payload == null || payload.Length == 0)
                         continue;
@@ -217,7 +286,7 @@ namespace Shadowbus.Server.SocketIO
             }
             catch (Exception ex)
             {
-                Plugin.Logger.LogWarning($"[SocketIO] Receive failed ({SessionId}): {ex.Message}");
+                Plugin.Logger.LogWarning($"[SocketIO] 接收失败 ({SessionId})：{ex.Message}");
             }
             finally
             {
@@ -288,7 +357,7 @@ namespace Shadowbus.Server.SocketIO
                 return;
             }
 
-            Plugin.Logger.LogDebug($"[SocketIO] Unhandled text packet ({SessionId}): {packet.Substring(0, Math.Min(packet.Length, 96))}");
+            Plugin.Logger.LogDebug($"[SocketIO] 未处理的文本包 ({SessionId})：{packet.Substring(0, Math.Min(packet.Length, 96))}");
         }
 
         private void ParseEvent(string json, byte[] binary, int? packetId)
@@ -304,7 +373,7 @@ namespace Shadowbus.Server.SocketIO
             }
             catch (Exception ex)
             {
-                Plugin.Logger.LogWarning($"[SocketIO] Invalid event packet ({SessionId}): {ex.Message}");
+                Plugin.Logger.LogWarning($"[SocketIO] 无效事件包 ({SessionId})：{ex.Message}");
             }
         }
 
@@ -364,7 +433,7 @@ namespace Shadowbus.Server.SocketIO
             }
             catch (Exception ex)
             {
-                Plugin.Logger.LogWarning($"[SocketIO] Invalid binary event header ({SessionId}): {ex.Message}");
+                Plugin.Logger.LogWarning($"[SocketIO] 无效二进制事件头 ({SessionId})：{ex.Message}");
             }
         }
 
