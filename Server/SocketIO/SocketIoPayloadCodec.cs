@@ -61,7 +61,7 @@ namespace Shadowbus.Server.SocketIO
             catch (Exception ex)
             {
                 if (logErrors)
-                    Plugin.Logger.LogWarning($"[SocketIO] Unable to decode game payload: {ex.Message}");
+                    Plugin.Logger.LogWarning($"[SocketIO] 无法解码游戏负载：{ex.Message}");
                 return false;
             }
         }

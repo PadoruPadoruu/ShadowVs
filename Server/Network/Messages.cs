@@ -4,29 +4,9 @@ using Shadowbus.Server.Room;
 namespace Shadowbus.Server.Network
 {
     /// <summary>
-    /// 网络消息数据类定义
+    /// 网络消息数据类定义（仅保留现役消息；旧 P2P/REST 时代的
+    /// CreateRoomRequest/JoinRoomRequest 等已随 Radmin 方案一并移除）。
     /// </summary>
-
-    public class CreateRoomRequest
-    {
-        public RoomRules Rules { get; set; }
-        public P2PProfile Profile { get; set; }
-    }
-
-    public class RoomCreatedResponse
-    {
-        public string RoomId { get; set; }
-        public string RoomCode { get; set; }
-        public string HostPlayerId { get; set; }
-        public string BattleId { get; set; }
-        public RoomInfoMessage Room { get; set; }
-    }
-
-    public class JoinRoomRequest
-    {
-        public string RoomCode { get; set; }
-        public P2PProfile Profile { get; set; }
-    }
 
     public class JoinSuccessResponse
     {
@@ -38,11 +18,6 @@ namespace Shadowbus.Server.Network
         public List<PlayerInfo> Players { get; set; }
     }
 
-    public class PlayerReadyRequest
-    {
-        public bool IsReady { get; set; }
-    }
-
     public class RoomInfoMessage
     {
         public string RoomId { get; set; }
@@ -51,11 +26,6 @@ namespace Shadowbus.Server.Network
         public string HostPlayerId { get; set; }
         public string State { get; set; }
         public RoomRules Rules { get; set; }
-        public List<PlayerInfo> Players { get; set; }
-    }
-
-    public class PlayerListMessage
-    {
         public List<PlayerInfo> Players { get; set; }
     }
 
@@ -73,16 +43,5 @@ namespace Shadowbus.Server.Network
         public bool IsOfficial { get; set; }
         public bool IsHost { get; set; }
         public bool IsReady { get; set; }
-    }
-
-    public class MatchStartMessage
-    {
-        public string RoomId { get; set; }
-    }
-
-    public class ErrorMessage
-    {
-        public string ErrorCode { get; set; }
-        public string Message { get; set; }
     }
 }

@@ -7,7 +7,9 @@ namespace Shadowbus.Server.Room
     /// </summary>
     public class RoomRules
     {
-        public int BattleType { get; set; } = 6;
+        // 3 = RoomBattle（普通对战房）。注意 6 = RoomTwoPick（双选房），
+        // 之前默认 6 会把普通房谎报成双选房，客机加入后走错 UI 流程。
+        public int BattleType { get; set; } = 3;
         // This is the API format value, not the Format enum value.
         // Data.ParseApiFormat(2) is Format.Unlimited; value 1 is Rotation.
         public int DeckFormat { get; set; } = 2;
@@ -41,8 +43,9 @@ namespace Shadowbus.Server.Room
         public DeckRules DeckRules { get; set; } = new DeckRules();
 
         /// <summary>
-        /// 完整的 Shadowbus 自定义赛制定​​义。房间码会携带这份快照，
-        /// Guest 不需要依赖本地同名文件即可使用与 Host 一致的规则。
+        /// 完整的 Shadowbus 自定义赛制定​​义快照（随 /sbrules 下发，仅用于
+        /// 与客机本地文件做内容指纹核对，客机不安装它——联机赛制以双方
+        /// 各自的本地 Mods/Format 文件为最高权威）。
         /// </summary>
         public CustomFormatDefinition CustomFormat { get; set; } =
             new CustomFormatDefinition
@@ -50,6 +53,12 @@ namespace Shadowbus.Server.Room
                 Id = "unlimited",
                 DisplayName = "无限赛制"
             };
+
+        /// <summary>
+        /// 房主赛制的内容指纹（CustomFormats.Fingerprint）。名字一致但指纹
+        /// 不一致 = 双方本地文件版本不同步，客机据此拒绝加入。
+        /// </summary>
+        public string CustomFormatFingerprint { get; set; }
 
         public string CustomFormatId
         {

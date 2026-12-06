@@ -1,9 +1,10 @@
 {
   "id": "modern",
   "displayName": "摩登赛制",
-  "deckSizeLimit": null,
-  "sameCardLimit": null,
-  "tokenCardTotalLimit": 10,
-  "tokenSameCardLimit": null,
+  "displayNameCht": "摩登賽制",
+  "deckSizeLimit": 40,
+  "sameCardLimit": 3,
+  "tokenCardTotalLimit": 3,
+  "tokenSameCardLimit": 3,
   "cardLimits": {}
 }

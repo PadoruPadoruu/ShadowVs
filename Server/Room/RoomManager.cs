@@ -36,7 +36,7 @@ namespace Shadowbus.Server.Room
                 var room = new GameRoom(roomId, hostPlayerId);
                 _rooms[roomId] = room;
 
-                Plugin.Logger.LogInfo($"[RoomManager] Room {roomId} created by {hostPlayerId}");
+                Plugin.Logger.LogInfo($"[RoomManager] 房间 {roomId} 已由 {hostPlayerId} 创建");
 
                 return room;
             }
@@ -62,7 +62,7 @@ namespace Shadowbus.Server.Room
             {
                 if (_rooms.Remove(roomId))
                 {
-                    Plugin.Logger.LogInfo($"[RoomManager] Room {roomId} removed");
+                    Plugin.Logger.LogInfo($"[RoomManager] 房间 {roomId} 已移除");
                     return true;
                 }
                 return false;
@@ -80,15 +80,5 @@ namespace Shadowbus.Server.Room
             }
         }
 
-        /// <summary>
-        /// 获取房间数量
-        /// </summary>
-        public int GetRoomCount()
-        {
-            lock (_roomLock)
-            {
-                return _rooms.Count;
-            }
-        }
     }
 }

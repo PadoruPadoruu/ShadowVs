@@ -369,3 +369,16 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# 本机游戏目录（Shadowbus.csproj 存在时才会导入）
+Shadowverse.local.props
+
+# 项目纪律：数据/脚本/报告产物一律放 D:\Games\Shadowbus-dev\，不进仓库。
+# 下面两项是历史事故防线：脚本曾以相对路径把 text 覆盖层误写进仓库根；
+# DeepSeek harness 的会话残留文件也已归档至 dev\migration\dsh\。
+Resources/
+.dsh-*
+
+# 本地 AI 工作记忆（跨会话交接用，只在本机保留）
+.workbuddy-ai/
+Docs/AI交接文档-*.md

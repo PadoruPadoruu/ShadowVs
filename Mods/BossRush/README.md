@@ -34,7 +34,7 @@ Mods/BossRush/
 - `Reference` 和 `State` 是保留目录，不会出现在游戏内配置选择列表。
 - 只有一个有效配置时直接使用；有多个配置时，进入前使用游戏现有滚轮对话框选择。
 - `selected.txt` 保存上次选择的配置 ID。
-- 配置 ID 对应独立状态文件，不同配置的进度、牌组和能力不会互相覆盖。
+- 配置 ID 对应独立状态文件，不同配置的进度、卡组和能力不会互相覆盖。
 - 每次点击 BossRush 入口都会重新扫描配置目录；运行中新增、删除或修改配置后，无需重启游戏。
 
 ## 完整结构
@@ -62,7 +62,7 @@ Mods/BossRush/
 | --- | --- | --- | --- |
 | `schema_version` | int | 否 | 当前示例版本为 `5`，用于默认配置迁移。 |
 | `id` | string | 是 | 配置唯一 ID，同时作为状态文件名。不能包含 Windows 非法文件名字符。 |
-| `display_name` | string | 否 | 游戏内 BossRush 卡片名称、大厅顶栏名称和多配置选择名称；为空时使用 `id`。 |
+| `display_name` | string | 否 | 游戏内 BossRush 卡牌名称、大厅顶栏名称和多配置选择名称；为空时使用 `id`。 |
 | `detail_title` | string | 否 | 大厅“详情”按钮打开的本地对话框标题；为空时使用 `display_name`。 |
 | `detail_text` | string | 否 | 详情正文。JSON 中使用 `\n` 换行；为空时保留游戏原本的“无详情”提示。 |
 | `ui_theme` | string | 否 | 大厅信息面板配色，选项见下表。默认 `grand_prix_1`。 |
@@ -163,7 +163,7 @@ Mods/BossRush/
 | `enemy_skills` | string[] | 额外敌方技能数组。插件按顺序与 `enemy_skill` 合并后交给原版解析器，适合把多个长 DSL 分开书写。 |
 | `enemy_skill_desc` | string | Boss 技能详情界面显示的说明，仅用于展示。 |
 | `enemy_ai_id` | int | `quest_ai_setting.csv` 中的官方 Quest AI ID。无效时回退到首个可用官方 AI。 |
-| `player_first_turn` | bool/null | `true` 强制玩家先手，`false` 强制敌方先手，`null` 保留随机先后手。 |
+| `player_first_turn` | bool/null | `true` 强制玩家先攻，`false` 强制敌方先攻，`null` 保留随机先后攻。 |
 | `player_start_pp` | int | 玩家初始 PP，限制为 `0..10`。 |
 | `enemy_start_pp` | int | 敌方初始 PP，限制为 `0..10`。 |
 | `player_start_field_card_ids` | int[] | 战斗开始时直接放入玩家场上的卡牌 ID，按顺序处理，最多五张。 |
@@ -178,12 +178,12 @@ Mods/BossRush/
 | `vs_effect_override` | bool | `true` 时使用客户端第二套开战 VS 特效和音效。 |
 | `class_destroy_effect_override` | int | 敌方主战者破坏特效：`0` 默认、`1` 剧情样式 1、`2` 剧情样式 2。 |
 | `mission_parameter` | object | 提供给现有 `mission_info` 技能过滤器的键值表；值使用字符串。 |
-| `custom_deck_card_ids` | int[] | 敌方实际牌组。非空时优先于 `deck_csv` 和官方 AI 牌组。建议正好 40 张。 |
+| `custom_deck_card_ids` | int[] | 敌方实际卡组。非空时优先于 `deck_csv` 和官方 AI 卡组。建议正好 40 张。 |
 | `deck_csv` | string | 配置包目录下的本地 AI Deck CSV 相对路径，也可以是绝对路径。 |
 | `style_csv` | string | 本地 AI Style CSV 路径。 |
 | `emote_csv` | string | 本地 AI Emote CSV 路径。 |
-| `logic_level` | int | 现有 AI 逻辑等级：`0` 弱、`1` 中、`2` 强；同时作用于官方 AI 和自定义牌组。 |
-| `use_inner_emote` | bool | 是否使用 AI 内置表情逻辑；同时作用于官方 AI 和自定义牌组。 |
+| `logic_level` | int | 现有 AI 逻辑等级：`0` 弱、`1` 中、`2` 强；同时作用于官方 AI 和自定义卡组。 |
+| `use_inner_emote` | bool | 是否使用 AI 内置表情逻辑；同时作用于官方 AI 和自定义卡组。 |
 
 职业编号：
 
@@ -228,10 +228,10 @@ Mods/BossRush/Reference/enemy_chara_ids.csv
 联动皮肤可能不同。
 
 `custom_deck_card_ids` 中的卡牌会逐张通过当前 `CardMaster` 校验。全部无效或列表为空时，
-插件回退到 `enemy_ai_id` 对应的官方牌组。自定义牌组应与 `enemy_class` 匹配；插件不会
-自动修正跨职业牌组。
+插件回退到 `enemy_ai_id` 对应的官方卡组。自定义卡组应与 `enemy_class` 匹配；插件不会
+自动修正跨职业卡组。
 
-### 先后手、初始 PP 与开局场面
+### 先后攻、初始 PP 与开局场面
 
 这些设置属于每个 Boss，而不是整个配置包，因此不同关卡可以使用不同规则：
 
@@ -251,7 +251,7 @@ Mods/BossRush/Reference/enemy_chara_ids.csv
 (skill:summon_token)(timing:when_battle_start)...
 ```
 
-该技能在正式回合开始前执行，所以卡牌不会消耗 PP、不会从牌组抽取，也不会视为正常
+该技能在正式回合开始前执行，所以卡牌不会消耗 PP、不会从卡组抽取，也不会视为正常
 “使用”卡牌。随从的入场曲通常不会触发，但召唤/进入场上相关能力可能触发，具体取决于
 原卡技能实现。建议使用已在剧情特殊战斗中验证过的随从或护符。
 
@@ -366,7 +366,7 @@ Mods/BossRush/Reference/enemy_chara_ids.csv
   胜负上报、进度保存和隐藏 Boss 解锁，因此不开放。
 - Quest AI 的裸 `deck_id`、`style_id`、`emote_id` 依赖进入战斗前的异步 `LoadAICsv` 预加载。
   BossRush 原流程只预加载 `enemy_ai_id` 对应的一组 ID；直接替换 ID 可能引用未加载资源。
-  因此牌组用 `custom_deck_card_ids` / `deck_csv`，行为和表情用本地 `style_csv` / `emote_csv`
+  因此卡组用 `custom_deck_card_ids` / `deck_csv`，行为和表情用本地 `style_csv` / `emote_csv`
   覆盖，不提供不安全的裸 ID 配置。
 - `difficulty` 在这条单机 AI 路径中只被保存到恢复数据；实际强弱由 `logic_level` 映射，故不
   单独暴露一个看似有效但不改变 AI 决策的字段。
@@ -378,13 +378,13 @@ Mods/BossRush/Reference/enemy_chara_ids.csv
 
 ## AI 数据优先级
 
-敌方牌组按以下顺序选择：
+敌方卡组按以下顺序选择：
 
 1. 非空且存在有效卡牌的 `custom_deck_card_ids`。
 2. `deck_csv` 加载出的本地 AI Deck。
-3. `enemy_ai_id` 对应的官方 Quest AI 牌组。
+3. `enemy_ai_id` 对应的官方 Quest AI 卡组。
 
-Style 和 Emote CSV 不改变牌组，只替换官方 AI 设置引用的行为/表情数据。路径相对于
+Style 和 Emote CSV 不改变卡组，只替换官方 AI 设置引用的行为/表情数据。路径相对于
 当前配置包目录，例如：
 
 ```json
@@ -401,9 +401,9 @@ Style 和 Emote CSV 不改变牌组，只替换官方 AI 设置引用的行为/�
 
 ## 三关示例
 
-下面示例使用官方 AI 牌组。若目标环境的 AI ID `1` 不可用，插件会记录日志并回退到
+下面示例使用官方 AI 卡组。若目标环境的 AI ID `1` 不可用，插件会记录日志并回退到
 第一个可用 Quest AI。实际制作时建议参考自动生成的 `default/bossrush.json`，其中
-包含四套完全本地化的 40 张敌方牌组。
+包含四套完全本地化的 40 张敌方卡组。
 
 ```json
 {
@@ -514,33 +514,134 @@ Style 和 Emote CSV 不改变牌组，只替换官方 AI 设置引用的行为/�
 ## 状态、失败与弃权
 
 状态保存在 `Mods/BossRush/State/<id>.json`，通过临时文件替换写入，减少游戏意外
-中断造成的损坏。状态包括进度、玩家牌组、生命、已选能力、总回合数、完成状态、
+中断造成的损坏。状态包括进度、玩家卡组、生命、已选能力、总回合数、完成状态、
 隐藏 Boss 状态和最佳记录。
 
 - 战斗失败后使用原版失败流程；当前配置状态仍由本地文件管理。
 - 点击“弃权/结束”会结束整轮挑战，清除进度、生命强化、已选能力、完成状态、
-  隐藏 Boss 状态和已注册 BossRush 牌组。
-- 弃权返回选择界面后，同一配置会显示“重新开始”，再次进入必须重新选择玩家牌组。
+  隐藏 Boss 状态和已注册 BossRush 卡组。
+- 弃权返回选择界面后，同一配置会显示“重新开始”，再次进入必须重新选择玩家卡组。
 - 弃权不会删除最佳回合记录。
 - 不建议在游戏运行时手工修改对应的状态文件。
 
 若只想手工重置某个配置，可以在游戏关闭后删除对应的
 `Mods/BossRush/State/<id>.json`；下次进入时会按配置重新创建。
 
+## 活动时间与离线任务
+
+**本地 BossRush 没有活动期。** `QuestInfoTask` 的离线应答把窗口报成「一天前 ~ 十年后」，
+My Page 那张「任务」卡也被强制 `IsOpen = true`，所以不会因为活动结束而进不去。
+
+- **不显示期限**：My Page 任务卡的结束时间（文案键 `MyPage_0048`＝「{0}まで」，取自
+  `QuestOpenInfo.EndTime`）和任务选择页顶部那行「活动时间」（`Quest_0007`，取自
+  `QuestInfoTask.StartTime/EndTime`）都会在本地包激活时被清空/隐藏 —— 既然没有期限，
+  再画一个十年后的日期只会误导。补丁在 `BossRushPatches`：
+  `MyPageItemSoroPlay.Show` 的 postfix 关掉 `_questEndTimeRoot`，
+  `QuestSelectionPage.SetupLayout` 的 postfix 清空 `_periodLabel`。
+- **`QuestMissionInfoTask`（api 68）离线返回空**：这是「任务一览」弹窗
+  （`QuestAllConfirmDialog`）的数据，任务本身是服务端内容，客户端里没有，所以离线给出
+  空列表：`{"data_headers":{…,"result_code":1},"data":[]}`（`result_code` 必须是 1，
+  `QuestMissionInfoTask.Parse` 才会解析 `data`；`data` 会被当成任务数组）。
+  这条应答写在插件里（`FakeConnect.EmptyOfflineResponses`），**不落 `Mods/OfflinizedTasks`
+  文件**，免得以后有人把它当成可编辑数据。不加这条的话请求会打到官方服务器、拿回空响应，
+  `MessagePack` 解码失败并弹出「復号化に失敗しました」。
+
+## 入口与大厅的精简
+
+入口卡（任务页上的 BossRush 按钮，`QuestEventBossRushButton`）上行固定显示 **`BOSS RUSH`**
+（原版是 `BossRush_0016`，简繁两种语言下都显示成「大赛模式」——这块 prefab 是从大赛活动的入口改的；
+`BOSS RUSH` 是纯拉丁字母，两种语言设置下都不用查本地化表），下行那几句奖励说明
+（`BossRush_0013/0014/0015`＝「初回挑战可获得报酬」「通关后可获得专属报酬」「胜利后可获得点数。」）
+整行清空。
+
+大厅（`BossRushLobby`）里这几样都是服务端活动才有的东西，本地包激活时会被隐藏/清空：
+
+| 字段 | 原本是什么 |
+| --- | --- |
+| `_stageSelectButton` | 「单人挑战任务」——本地关卡表由 `bossrush.json` 决定，点它只会去要服务端关卡列表 |
+| `_receiveRewardButton` / `_receiveRewardText` | 「确认报酬」——离线一律报「没有报酬」 |
+| `_winTitleLabel` / `_winRewardLabel` | 「通关后可获得专属报酬」「胜利后可获得点数。」这类活动说明 |
+
+只做 `SetActive(false)` / 清空文字，不动布局也不碰逻辑；入口卡那两个标签在
+`SetNameLabel` / `SetRewardStatusLabel` 的 postfix 里改，大厅那批在 `Initialize` 与
+`InitializeBattleButton` 的 postfix 里各收一次（后者跑在后面，防止原版刷新时又把按钮打开）。
+日志 `[BossRush] Lobby cleanup: hid N item(s); resolved […]; NOT FOUND […]` 会列出每个字段
+有没有解析到 —— 换游戏版本后先看这一行。
+
+任务选择页（BossRush 入口所在那一页）右下角那两个按钮 `_questConfirmButton`（「单人挑战任务」一览，
+`QuestAllConfirmDialog` → `QuestMissionInfoTask`）和 `_pointConfirmButton`（「确认报酬」，
+`QuestPointConfirmDialog` → `QuestPointInfoTask`）也一样隐藏（`SetupLayout` 与
+`SelectBossRushButton` 的 postfix 各收一次，日志 `[BossRush] Removed N quest-page mission button(s).`）。
+这两个任务本身也做了离线应答（`QuestMissionInfoTask` 空数组、`QuestPointInfoTask` 空点数窗口），
+所以就算别处再触发它们，也不会弹「復号化に失敗しました」。
+
+## 增益说明的简繁文本
+
+每个增益（`abilities[]`）除了抓包拿到的英文原文 `special_ability_desc`，还可以给两版中文：
+
+```json
+{
+  "ability_id": 117031020,
+  "skill": "(skill:draw)…",
+  "special_ability_desc": "Increase maximum life by 5, …",
+  "special_ability_desc_chs": "最大生命值 +5，回复 5 点生命，并在第 1 回合额外抽 1 张牌。",
+  "special_ability_desc_cht": "最大生命值 +5，回復 5 點生命，並在第 1 回合額外抽 1 張牌。",
+  "max_life_change": 5,
+  "life_change": 5
+}
+```
+
+- 取用顺序（`BossRushOfflineData.ResolveAbilityDescription`）：**当前文字语言**是繁体 → 先取
+  `special_ability_desc_cht`，简体 → 先取 `special_ability_desc_chs`；只有一版中文时用那一版；
+  两版都没有才回退英文 `special_ability_desc`。
+- 语言取自与剧情文本同一处（`CustomPreference.GetTextLanguage()`，见
+  `StoryTextLanguagePatches.IsTraditionalChinese`），所以在「设定 → 语言」里切简繁后
+  **重新进一次大厅**（列表/详情是在应答任务时组装的）就会跟着变。
+- `PP` / `EP` 这类缩写保持英文字母，不翻译。
+- 默认包（插件自动生成的 `default/bossrush.json`）自带这 6 条的中文；
+  `Mods/BossRush/README.md` 同级这份说明与 `Sample 1/bossrush.json` 也已同步。
+
+**对手增益**（每个 `bosses[]` / `hidden_boss`）同样有三份文本：
+
+```json
+"enemy_skill": "(skill:draw)…",
+"enemy_skill_desc": "At the start of the first turn, draw 1 extra card.",
+"enemy_skill_desc_chs": "第 1 回合开始时，额外抽 1 张牌。",
+"enemy_skill_desc_cht": "第 1 回合開始時，額外抽 1 張牌。"
+```
+
+取值规则与增益说明完全一致（`BossRushOfflineData.ResolveEnemySkillDescription`），
+英文原文 `enemy_skill_desc` 只作兜底。默认包三个 Boss + 隐藏 Boss 的简繁文本都已补上。
+
+**本地化字段一览**（都是可选，缺了就用原字段；简繁各自优先、再互相兜底、最后回退原字段）：
+
+| 原字段 | 简体 | 繁体 |
+| --- | --- | --- |
+| `display_name` | `display_name_chs` | `display_name_cht` |
+| `detail_title` | `detail_title_chs` | `detail_title_cht` |
+| `detail_text` | `detail_text_chs` | `detail_text_cht` |
+| `bosses[].name` / `hidden_boss.name` | `name_chs` | `name_cht` |
+| `abilities[].special_ability_desc` | `special_ability_desc_chs` | `special_ability_desc_cht` |
+| `bosses[].enemy_skill_desc` / `hidden_boss.enemy_skill_desc` | `enemy_skill_desc_chs` | `enemy_skill_desc_cht` |
+
+界面取的都是本地化后的值：大厅标题/My Page 卡牌/配置选择框（`display_name`）、详情弹窗
+（`detail_title` + `detail_text`）、Boss 列表与对手设置窗口（`name`）、增益与对手增益说明。
+语言取自与剧情文本同一处，切简繁后**重新进一次大厅**即可。
+
 ## 默认配置
 
 首次运行且不存在 `default/bossrush.json` 时，插件会生成一个可玩的默认包：
 
 - 三个主线 Boss 和一个隐藏 Boss。
-- 每名 Boss 使用内置基础卡组成的 40 张实际牌组。
+- 每名 Boss 使用内置基础卡组成的 40 张实际卡组。
 - 三个主战前各选择一次 Buff。
 - 每次随机显示最多三个未获得 Buff，全部取得后才允许重复。
 - Boss 生命和技能逐关增强。
 - 前两关胜利后恢复部分生命。
-- 第一关固定玩家先手，第二关固定敌方先手，最终 Boss 额外拥有 1 初始 PP。
+- 第一关固定玩家先攻，第二关固定敌方先攻，最终 Boss 额外拥有 1 初始 PP。
 
 旧版本自动生成且未修改的单关 `Training Boss` 配置会自动升级。升级时重置旧挑战
-进度，但保留玩家牌组记录和最佳回合记录。无法确定为自动生成的用户配置不会被覆盖。
+进度，但保留玩家卡组记录和最佳回合记录。无法确定为自动生成的用户配置不会被覆盖。
 
 ## 校验与排错
 
@@ -549,7 +650,7 @@ Style 和 Emote CSV 不改变牌组，只替换官方 AI 设置引用的行为/�
 - 配置不出现：确认 `bossrush.json` 位于 `BossRush` 的直接子目录，且 `id` 非空。
 - 配置被跳过：检查是否有重复 `id`，或 JSON 是否有尾逗号/缺失引号。
 - Buff 不出现：确认 `ability_id` 存在于当前 `CardMaster`，并且仍有未选择能力。
-- 敌方使用错误牌组：检查 `custom_deck_card_ids` 是否全部无效，以及本地 CSV 路径是否正确。
+- 敌方使用错误卡组：检查 `custom_deck_card_ids` 是否全部无效，以及本地 CSV 路径是否正确。
 - AI CSV 无效：插件会记录警告并回退官方 AI；检查 `Reference` 中对应 CSV 的列结构。
 - 角色或场地空白：换用已经在普通单人/练习模式中确认存在的 ID。
 - 进入战斗时报技能错误：恢复到已知可用的完整技能 DSL，不要自行创造 `skill`、

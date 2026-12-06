@@ -20,6 +20,18 @@ namespace Shadowbus.Server.Room
         private readonly Dictionary<string, InitRoomBattleState> _initStates =
             new Dictionary<string, InitRoomBattleState>(StringComparer.Ordinal);
         private readonly CardIdentityRegistry _identities = new CardIdentityRegistry();
+
+        // 双端状态交叉仲裁：用游戏自带的 battleCode 做「A 眼中的 B vs B 自己」比对。
+        // 详见 ConsistencyArbiter 注释——这是只有服务器站的位置才能做的判断。
+        private readonly ConsistencyArbiter _arbiter = new ConsistencyArbiter();
+
+        /// <summary>
+        /// 当前活跃对局的登记表（主机进程内）。客户端侧的「牌堆索引交换」观测补丁
+        /// （<c>BattleDeckShuffleTracker</c>）通过它把交换对回写到服务端模型——因为
+        /// 主机客户端会同时模拟双方牌堆，所以主机进程一个挂钩即可覆盖两边。
+        /// 开战（TryBeginMatched）时登记；仅主机进程有非空值。
+        /// </summary>
+        internal static CardIdentityRegistry ActiveIdentities;
         private readonly HiddenCardStateRegistry _hiddenCardStates =
             new HiddenCardStateRegistry();
         private bool _matchedSent;
@@ -35,12 +47,86 @@ namespace Shadowbus.Server.Room
         private int[] _guestCards;
         private MulliganState _hostMulligan;
         private MulliganState _guestMulligan;
+        // 洗牌种子（XorShift「索引变更」）：官方服务端开战时为双方各生成一个
+        // idxChangeSeed，随 Deal/Ready 下发；客户端据此对牌堆做确定性洗牌
+        // （BattlePlayerBase.AddToDeckCardIndexChange → XorShift.GetChangeInt）。
+        // 下发后，服务端必须同步镜像这次索引交换（见 CardIdentityRegistry.ApplyIndexPermutation
+        // 与 BattleDeckShuffleTracker）。XorShift(seed=-1) 表示不激活，故种子必须非 -1。
+        private int _hostIdxChangeSeed;
+        private int _guestIdxChangeSeed;
         private string _lastPlayPlayerId;
         private string _lastTurnEndActionsPlayerId;
+        private string _turnTransitionPlayerId;
+        private DateTime _turnTransitionUtc;
+
         private string _lastTurnEndPlayerId;
         private string _lastTurnEndFinalPlayerId;
         private string _lastDeckoutPlayerId;
         private string _lastSpecialWinPlayerId;
+        // ═══ 追加回合（orderList 寄存器 exTurn）的服务端模型（第八版，2026-10-16）═══
+        //
+        // 协议事实（反编译确认）：
+        //   · `RegisterExtraTurn.MakeSendData()`(161877) 序列化成
+        //         { exTurn: { count: 追加次数, isSelf: 0/1 } }
+        //     进 orderList；`isSelf` 由 `NetworkSkill_extra_turn`(70325) 用
+        //     `ownerCard.IsPlayer` 填 ⇒ **按发送端自己的视角**：
+        //        isSelf=1 ⇒ 「本回合结束后追加 count 次自己的回合」归发送者本人
+        //                    （次元超越一类，也是唯一需要服务端插手的一族）；
+        //        isSelf=0 ⇒ 归对手（grant 类）。
+        //   · 该寄存器全程序集**只发不收**（接收端只自己重放技能），而
+        //     `extraTurnCount` 只有 `ControlTurnStart`(116905) 的两条分支会消费
+        //     ⇒ 「谁还欠几次自己的回合」只能由服务端按报文自己记。
+        //
+        // 这份记账只有两个用途（都在 SocketIoServer）：
+        //   ① 回声：持有者结束回合时，把他的 TurnEnd 回声给**他本人**；
+        //   ② Judge 闸门：追加回合链上把**非持有者**的 Judge 丢掉。
+        // 为什么必须这样做、以及为什么第八版改掉了第七版的「回声即消费」，见
+        // `SocketIoServer` 的 TurnEnd / Judge 两处注释（那里有完整的消息轨迹推演）。
+        //
+        // 核心不变量（第八版）：`Owed` = 该玩家**还欠自己几次追加回合**，
+        //   · 只在观测到「施法者本人」的 `exTurn{isSelf=1, count}` 时累加；
+        //   · 只在观测到**持有者自己的 TurnStart**（= 一格追加回合真的开出来了）时减一；
+        //   · 归零即删除记录（链结束）。
+        // 「消费点是 TurnStart 而不是回声」是这一版的关键：回声与非持有者的 Judge 是
+        // TurnEnd 之后同一时刻的两条并发分支，而持有者的 TurnStart 要等「回声 → 持有者
+        // 自己 SendJudge → loopback → 开回合动画」之后才到，中间隔着一个往返；若回声即
+        // 消费，k=1 时非持有者的 Judge 到达时 Owed 已是 0 ⇒ 闸门放行 ⇒ 见 SocketIoServer。
+        private sealed class ExtraTurnLedger
+        {
+            /// <summary>该玩家还欠自己几次追加回合（&gt;0 时记录才存在）。</summary>
+            public int Owed;
+
+            /// <summary>最后一次授予/消费时刻（兜底超时，见 <see cref="ExtraTurnWindowSeconds"/>）。</summary>
+            public DateTime Utc;
+
+            /// <summary>
+            /// 最近一次计入欠账的 pubSeq。客户端 ack 丢失时原生可靠层会用**同一个
+            /// pubSeq** 重发同一条报文（`EmitMsgUriPack` 的 fixedSeqNumber 分支，172328）；
+            /// 不挡的话一次授予会被记两格 ⇒ 持有者多打一个回合 + 非持有者被多丢一条 Judge。
+            /// </summary>
+            public int LastCreditSeq;
+        }
+
+        private readonly Dictionary<string, ExtraTurnLedger> _extraTurns =
+            new Dictionary<string, ExtraTurnLedger>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 单个玩家的追加回合欠账上限（畸形/重放报文的兜底）。正常数值是个位数
+        /// （一张次元超越 = 1，同回合两张 = 2）；给到 16 是为了**绝不截断合法叠加**
+        /// ——欠账被截断会让回声少发一次，持有者那一侧就再也开不出那一格追加回合
+        /// （客户端 `extraTurnCount` 还在，服务端却不再回声 ⇒ 双方各等一个回合）。
+        /// </summary>
+        private const int ExtraTurnOwedCap = 16;
+
+        /// <summary>
+        /// Judge 去重用的「该玩家最近处理过的 Judge pubSeq」。原生可靠层重发同一条
+        /// Judge 时 pubSeq 不变；不去重的话链尾之后 `JudgeOperation` 会跑两次 ⇒
+        /// `ControlTurnStart` 连开两个回合（两端失步）。
+        /// </summary>
+        private readonly Dictionary<string, int> _lastJudgeSeq = new Dictionary<string, int>(StringComparer.Ordinal);
+        // 牌堆不足胜利（orderList 寄存器 reverseDeckOut，RegisterShortageDeckWin）：
+        // 载荷只有 isSelf，标识「谁因对方牌堆耗尽而获胜」。
+        private string _lastShortageWinPlayerId;
         private BattleEventKind _lastBattleEvent;
         private BattleOutcome _outcome;
 
@@ -50,6 +136,142 @@ namespace Shadowbus.Server.Room
         }
 
         public string RoomId { get; }
+
+        /// <summary>交接完成（对方已行动），解除盯梢。</summary>
+        internal void ClearTurnTransition()
+        {
+            lock (_sync)
+            {
+                _turnTransitionPlayerId = null;
+                _turnTransitionUtc = default;
+            }
+        }
+
+        /// <summary>回合交接信息（供看门狗检测"该行动的一方迟迟不动"）。</summary>
+        internal bool TryGetTurnTransition(
+            out string endedPlayerId,
+            out DateTime endedUtc)
+        {
+            lock (_sync)
+            {
+                endedPlayerId = _turnTransitionPlayerId;
+                endedUtc = _turnTransitionUtc;
+            }
+            return endedPlayerId != null;
+        }
+
+        /// <summary>
+        /// 追加回合欠账在多长时间内仍然有效。覆盖「打出追加回合卡 → 思考 → 结束回合」
+        /// 的整段间隔；超时即视为失效，避免残留记录影响后续回合。
+        /// 第八版起这只是一个**兜底**：真正的账本是 <see cref="ExtraTurnLedger.Owed"/>。
+        /// </summary>
+        internal const double ExtraTurnWindowSeconds = 300.0;
+
+        /// <summary>
+        /// 该玩家**是否还欠自己追加回合**（= 他的 TurnEnd 需要回声）。
+        /// 记录不存在 / 超时 / 欠账为 0 时为 false。
+        /// </summary>
+        /// <param name="owed">还欠几次。</param>
+        internal bool TryGetExtraTurnEcho(string playerId, out int owed)
+        {
+            owed = 0;
+            if (string.IsNullOrEmpty(playerId))
+                return false;
+            lock (_sync)
+            {
+                if (!TryGetLedgerLocked(playerId, out ExtraTurnLedger ledger) || ledger.Owed <= 0)
+                    return false;
+                owed = ledger.Owed;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Judge 闸门：判断「来自 <paramref name="judgeSenderId"/> 的这条 Judge 是否必须
+        /// 丢弃」。成立条件 = **它的对手还欠追加回合**。
+        ///
+        /// 为什么条件落在「对手」而不是「发送方」：Judge 在发送方客户端走
+        /// `JudgeOperation → ControlTurnStartPlayer()`(155161 → 116895)，
+        /// 而 `ControlTurnStartPlayer` 绑的是 `self = BattleEnemy`（发送方的对手）——
+        /// 只要对手 `IsExtraTurn` 为真，它就会**在发送方这一侧把对手的追加回合跑一遍**
+        /// （额度 -1）；紧接着对手真正的 TurnStart 又让它跑第二遍。链上只允许后一条路径，
+        /// 所以前一条（= 发送方的 Judge）要在服务端就丢掉。
+        /// </summary>
+        /// <param name="holderId">还欠追加回合的那一方（诊断用）。</param>
+        /// <param name="holderOwed">还欠几次（诊断用）。</param>
+        internal bool ShouldShieldJudgeFrom(string judgeSenderId, out string holderId, out int holderOwed)
+        {
+            holderId = null;
+            holderOwed = 0;
+            if (string.IsNullOrEmpty(judgeSenderId))
+                return false;
+            lock (_sync)
+            {
+                // 对战收尾（TurnEndFinal / 特殊胜利 / 牌堆耗尽 / 胜负已判）期间一律放行：
+                // 那几条 Judge 是收尾握手用的（`TurnEndFinalOperation` → `SendJudge()`），
+                // 丢掉可能把结算卡住。收尾一旦发生，本局余下时间都不再拦。
+                if (IsBattleEndingLocked())
+                    return false;
+                string opponentId = GetOpponentPlayerId(judgeSenderId);
+                if (string.IsNullOrEmpty(opponentId))
+                    return false;
+                if (!TryGetLedgerLocked(opponentId, out ExtraTurnLedger ledger) || ledger.Owed <= 0)
+                    return false;
+                holderId = opponentId;
+                holderOwed = ledger.Owed;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// 对战收尾是否已在飞行中（调用方必须已持有 <see cref="_sync"/>）。
+        /// `TurnEndFinal` 只在 `BattleFinishToTurnEndFinal`(122426) 里发，正常回合结束
+        /// 不会产生它，所以这几个标记都是「本局正在结束」的可信信号。
+        /// </summary>
+        private bool IsBattleEndingLocked()
+        {
+            return _outcome != null ||
+                _lastBattleEvent == BattleEventKind.TurnEndFinal ||
+                !string.IsNullOrEmpty(_lastSpecialWinPlayerId) ||
+                !string.IsNullOrEmpty(_lastDeckoutPlayerId) ||
+                !string.IsNullOrEmpty(_lastShortageWinPlayerId);
+        }
+
+        /// <summary>
+        /// Judge 去重：同一玩家用同一个 pubSeq 重发的 Judge 只处理第一次。
+        /// 返回 true ⇒ 这是重发，应当忽略。
+        /// </summary>
+        internal bool IsDuplicateJudgeSequence(string playerId, int pubSeq)
+        {
+            if (string.IsNullOrEmpty(playerId) || pubSeq <= 0)
+                return false;
+            lock (_sync)
+            {
+                if (_lastJudgeSeq.TryGetValue(playerId, out int last) && pubSeq <= last)
+                    return true;
+                _lastJudgeSeq[playerId] = pubSeq;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 取记录（调用方必须已持有 <see cref="_sync"/>）。过期的记录在这里顺手删掉。
+        /// </summary>
+        private bool TryGetLedgerLocked(string playerId, out ExtraTurnLedger ledger)
+        {
+            ledger = null;
+            if (string.IsNullOrEmpty(playerId))
+                return false;
+            if (!_extraTurns.TryGetValue(playerId, out ExtraTurnLedger found))
+                return false;
+            if ((DateTime.UtcNow - found.Utc).TotalSeconds >= ExtraTurnWindowSeconds)
+            {
+                _extraTurns.Remove(playerId);
+                return false;
+            }
+            ledger = found;
+            return true;
+        }
 
         internal void RecordBattleEvent(string playerId, string uri, JToken message)
         {
@@ -71,10 +293,51 @@ namespace Shadowbus.Server.Room
                     case "TurnEnd":
                         _lastTurnEndPlayerId = playerId;
                         _lastBattleEvent = BattleEventKind.TurnEnd;
+                        // 回合交接点：接下来应轮到对方出牌。记录交给看门狗盯梢。
+                        _turnTransitionPlayerId = GetOpponentPlayerId(playerId);
+                        _turnTransitionUtc = DateTime.UtcNow;
                         break;
                     case "TurnEndFinal":
                         _lastTurnEndFinalPlayerId = playerId;
                         _lastBattleEvent = BattleEventKind.TurnEndFinal;
+                        break;
+                    case "TurnStart":
+                        // 两条**互斥**的记账动作，由「谁开了回合」决定：
+                        //
+                        // ① **对手开回合** ⇒ 本玩家名下的追加回合欠账作废。持有者的链里只会
+                        //    出现持有者自己的 TurnStart/TurnEnd 交替，**对手的 TurnStart 是
+                        //    「链已结束、回合权交回」的唯一可靠信号**（第五版结论；删掉它会
+                        //    复现 731871 的 TurnstartLose）。
+                        // ② **持有者自己开回合** ⇒ 一格追加回合真的开出来了 ⇒ 消费一格。
+                        //    第八版：这是**唯一**的消费点（不是「回声」）。见 ExtraTurnLedger
+                        //    注释里对两条并发分支时序的说明。
+                        string turnStartOpponent = GetOpponentPlayerId(playerId);
+                        if (!string.IsNullOrEmpty(turnStartOpponent) && _extraTurns.ContainsKey(turnStartOpponent))
+                        {
+                            _extraTurns.Remove(turnStartOpponent);
+                            Plugin.Logger.LogInfo(
+                                $"[ExtraTurn] {turnStartOpponent} 名下未消费的追加回合欠账已作废：" +
+                                $"对手 {playerId} 已开出新回合 ⇒ 链结束、回合权交回。");
+                        }
+                        if (TryGetLedgerLocked(playerId, out ExtraTurnLedger turnStartLedger) &&
+                            turnStartLedger.Owed > 0)
+                        {
+                            turnStartLedger.Owed--;
+                            turnStartLedger.Utc = DateTime.UtcNow;
+                            if (turnStartLedger.Owed <= 0)
+                            {
+                                _extraTurns.Remove(playerId);
+                                Plugin.Logger.LogInfo(
+                                    $"[ExtraTurn] {playerId} 的最后一格追加回合已开出（TurnStart 观测）" +
+                                    "⇒ 欠账归零：此后他的 TurnEnd 不再回声，非持有者的 Judge 正常放行。");
+                            }
+                            else
+                            {
+                                Plugin.Logger.LogInfo(
+                                    $"[ExtraTurn] {playerId} 的追加回合已开出一格（TurnStart 观测）：剩余欠账=" +
+                                    $"{turnStartLedger.Owed}");
+                            }
+                        }
                         break;
                 }
 
@@ -83,28 +346,143 @@ namespace Shadowbus.Server.Room
                 if (orderList == null)
                     return;
 
+                // 本条报文的 pubSeq（原生可靠层重发时保持不变）+ 本条报文累计到的授予量。
+                // 累加后**统一记账**，这样一次重发不会被记成两次（见 ExtraTurnLedger.LastCreditSeq）。
+                int messageSeq = 0;
+                BattleMessageSemantics.TryGetInt(root?["pubSeq"], out messageSeq);
+                int grantedThisMessage = 0;
+
                 for (int i = 0; i < orderList.Count; i++)
                 {
                     JObject entry = orderList[i] as JObject;
+
+                    // ⚠️ 键名必须与游戏 GetUriMsg() 逐字一致（orderList 条目键 =
+                    // 寄存器 GetUriMsg()）。RegisterDeckOut 返回
+                    // OrderListParameter.deckOut.ToString() = "deckOut"（**大写 O**），
+                    // 而这里以前写成小写 "deckout" → JObject 大小写敏感 → 永远取不到，
+                    // 牌堆耗尽的胜负判定从未触发（2026-10-10 源码审计发现）。
+                    // 保留小写回退以防未来客户端变体。
+                    JObject deckout = (entry?["deckOut"] ?? entry?["deckout"]) as JObject;
+                    if (deckout != null)
+                    {
+                        int deckoutSelf;
+                        if (!BattleMessageSemantics.TryGetInt(deckout["isSelf"], out deckoutSelf) || deckoutSelf != 0)
+                            _lastDeckoutPlayerId = playerId;
+                        else
+                            _lastDeckoutPlayerId = GetOpponentPlayerId(playerId);
+                    }
+
+                    // 牌堆不足胜利（RegisterShortageDeckWin → "reverseDeckOut"）：
+                    // isSelf 一方**获胜**。以前完全未处理 → 这类胜负只能靠兜底推断。
+                    JObject reverseDeckOut = entry?["reverseDeckOut"] as JObject;
+                    if (reverseDeckOut != null)
+                    {
+                        int shortageSelf;
+                        _lastShortageWinPlayerId =
+                            !BattleMessageSemantics.TryGetInt(reverseDeckOut["isSelf"], out shortageSelf) || shortageSelf != 0
+                                ? playerId
+                                : GetOpponentPlayerId(playerId);
+                    }
+
                     JObject specialWin = entry?["specialWin"] as JObject;
                     if (specialWin != null)
                     {
                         int specialSelf;
                         _lastSpecialWinPlayerId =
-                            !TryGetInt(specialWin["isSelf"], out specialSelf) || specialSelf != 0
+                            !BattleMessageSemantics.TryGetInt(specialWin["isSelf"], out specialSelf) || specialSelf != 0
                                 ? playerId
                                 : GetOpponentPlayerId(playerId);
                     }
-                    JObject deckout = entry?["deckout"] as JObject;
-                    if (deckout == null)
-                        continue;
 
-                    int deckoutSelf;
-                    if (!TryGetInt(deckout["isSelf"], out deckoutSelf) || deckoutSelf != 0)
-                        _lastDeckoutPlayerId = playerId;
+                    // 追加回合（RegisterExtraTurn → "exTurn"）：
+                    //   isSelf=1 ⇒ 「本回合结束后追加 count 次**自己的**回合」归发送者本人
+                    //     （次元超越一类）—— 唯一需要服务端记账/回声/挡 Judge 的一族；
+                    //   isSelf=0 ⇒ 归对手（grant 类）。这一族**不需要服务端做任何事**：
+                    //     接手方自己收到施法者的 TurnEnd 就会 SendJudge()（499277 的
+                    //     `!_isPlayerSend` 分支）开出自己的回合，施法者那侧则由接手方的
+                    //     TurnStart 驱动（`BattleEnemy.IsExtraTurn` 命中 155091 的额外回合分支）。
+                    //     反过来给它回声/记欠账会让它在链尾再吃一条假 TurnEnd ⇒ 凭空多开一回合。
+                    JObject exTurn = entry?["exTurn"] as JObject;
+                    if (exTurn != null)
+                    {
+                        int exTurnSelf;
+                        bool self = !BattleMessageSemantics.TryGetInt(
+                            exTurn["isSelf"], out exTurnSelf) || exTurnSelf != 0;
+                        int exTurnCount = -1;
+                        BattleMessageSemantics.TryGetInt(exTurn["count"], out exTurnCount);
+
+                        // 何时会看到 uri=Echo：接收端重放同一张卡时它自己的寄存器管理器
+                        // 也会产生一条 `RegisterExtraTurn(GetAddTurn(), ownerCard.IsPlayer)`
+                        // —— 那张卡在它那儿属于 `BattleEnemy`，所以 isSelf=0，落到下面的
+                        // 「授予对手」分支被忽略（219851 局确认这条镜像存在）。
+                        // 反过来，**isSelf=1 出现在 Echo 里也是真授予**：施法者自己那张卡
+                        // 被触发时寄存器可能等到下一条出站报文（含 Echo）才外发；寄存器在
+                        // 每次外发后被 `ClearRegisterCards()` 清空，所以同一件事不会重复出现。
+                        bool mirrorRelay = string.Equals(uri, "Echo", StringComparison.OrdinalIgnoreCase);
+
+                        string holderNote;
+                        if (self)
+                        {
+                            // count 是「本次技能授予的增量」（161877/161883），叠加要相加。
+                            int granted = exTurnCount >= 1 ? exTurnCount : 1;
+                            grantedThisMessage += granted;
+                            holderNote = mirrorRelay
+                                ? $"（本机权威寄存器随 Echo 外发，计入欠账 +{granted}）"
+                                : $"（计入欠账 +{granted}）";
+                        }
+                        else
+                        {
+                            holderNote = "（授予对手：不记账、不需要回声）";
+                        }
+
+                        string selfText = BattleMessageSemantics.TryGetInt(exTurn["isSelf"], out int selfRaw)
+                            ? selfRaw.ToString()
+                            : "缺失";
+                        Plugin.Logger.LogInfo(
+                            $"[ExtraTurn] 服务端观测 exTurn：uri={uri}, 发送方={playerId}, " +
+                            $"isSelf={selfText}, count={exTurnCount}, " +
+                            $"归属={(self ? playerId : GetOpponentPlayerId(playerId)) ?? "null"} " +
+                            $"⇒ {holderNote}");
+                    }
+                }
+
+                // ── 统一记账：只有「施法者本人的 isSelf=1」才累加，且同一 pubSeq 的重发不重复计 ──
+                if (grantedThisMessage > 0 && !string.IsNullOrEmpty(playerId))
+                {
+                    if (!_extraTurns.TryGetValue(playerId, out ExtraTurnLedger ledger))
+                    {
+                        ledger = new ExtraTurnLedger { Utc = DateTime.UtcNow };
+                        _extraTurns[playerId] = ledger;
+                    }
+                    else if ((DateTime.UtcNow - ledger.Utc).TotalSeconds >= ExtraTurnWindowSeconds ||
+                             IsBattleEndingLocked())
+                    {
+                        // 过期记录 / 上一局残留（对战收尾后进「再战」时 BattleSession 可能复用。）
+                        // 一律当作新链：连 pubSeq 水位一起重置，免得「再战」里第一条授予报文
+                        // 因为 pubSeq 比上一局小而被判成重发、直接丢掉欠账（那会让持有者
+                        // 那一侧永远开不出追加回合）。
+                        ledger.Owed = 0;
+                        ledger.LastCreditSeq = 0;
+                    }
+
+                    if (messageSeq > 0 && messageSeq <= ledger.LastCreditSeq)
+                    {
+                        Plugin.Logger.LogInfo(
+                            $"[ExtraTurn] 忽略重发的授予报文（{playerId}, pubSeq={messageSeq} ≤ " +
+                            $"已记账 {ledger.LastCreditSeq}）：不重复计账。");
+                    }
                     else
-                        _lastDeckoutPlayerId = GetOpponentPlayerId(playerId);
-                    break;
+                    {
+                        int before = ledger.Owed;
+                        ledger.Owed = Math.Min(ExtraTurnOwedCap, ledger.Owed + grantedThisMessage);
+                        ledger.Utc = DateTime.UtcNow;
+                        if (messageSeq > 0)
+                            ledger.LastCreditSeq = messageSeq;
+                        Plugin.Logger.LogInfo(
+                            $"[ExtraTurn] 服务端记账：{playerId} 欠自己 {ledger.Owed} 次追加回合" +
+                            $"（{before} + {grantedThisMessage}, pubSeq={messageSeq}）" +
+                            "⇒ 他的 TurnEnd 将回声给他本人、链上非持有者的 Judge 将被丢弃。");
+                    }
                 }
             }
         }
@@ -139,6 +517,14 @@ namespace Shadowbus.Server.Room
                         loserResult = 104;
                         return;
                     }
+                }
+                // 牌堆不足胜利：isSelf 一方直接获胜（DeckoutWin/Lose 同族）。
+                if (!string.IsNullOrEmpty(_lastShortageWinPlayerId))
+                {
+                    winnerPlayerId = _lastShortageWinPlayerId;
+                    winnerResult = 103;
+                    loserResult = 104;
+                    return;
                 }
 
                 winnerResult = 101;
@@ -230,7 +616,11 @@ namespace Shadowbus.Server.Room
             }
         }
 
-        private string GetOpponentPlayerId(string playerId)
+        /// <summary>
+        /// 取另一名玩家的 playerId。结算路径用它把「谁输了」翻译成「谁赢了」——
+        /// Retire / 退出房间 / 停服这类调用点手里只有败者，胜者是它的对手。
+        /// </summary>
+        internal string GetOpponentPlayerId(string playerId)
         {
             if (string.IsNullOrEmpty(playerId))
                 return null;
@@ -277,6 +667,20 @@ namespace Shadowbus.Server.Room
             }
         }
 
+        /// <summary>
+        /// 轻量查询：某玩家是否已提交 InitRoomBattle（不克隆卡组）。
+        /// 开战终检与看门狗每次都要问两侧，用 TryGetInitRoomBattle 会白克隆两副牌。
+        /// </summary>
+        public bool HasInitRoomBattle(string playerId)
+        {
+            if (string.IsNullOrEmpty(playerId))
+                return false;
+            lock (_sync)
+            {
+                return _initStates.ContainsKey(playerId);
+            }
+        }
+
         public bool TryGetInitRoomBattle(
             string playerId,
             out PlayerDeck deck,
@@ -297,7 +701,11 @@ namespace Shadowbus.Server.Room
             return false;
         }
 
-        public bool TryBeginMatched(string hostPlayerId, string guestPlayerId)
+        public bool TryBeginMatched(
+            string hostPlayerId,
+            string guestPlayerId,
+            int firstTurnSelection = 1,
+            CustomFormatDefinition format = null)
         {
             lock (_sync)
             {
@@ -306,11 +714,27 @@ namespace Shadowbus.Server.Room
                 if (!_initStates.TryGetValue(hostPlayerId, out InitRoomBattleState host) ||
                     !_initStates.TryGetValue(guestPlayerId, out InitRoomBattleState guest))
                     return false;
-                foreach (InitRoomBattleState state in _initStates.Values)
+                foreach (KeyValuePair<string, InitRoomBattleState> entry in _initStates)
                 {
+                    InitRoomBattleState state = entry.Value;
                     if (state.Deck == null || state.Deck.CardIds == null ||
                         state.Deck.CardIds.Length < 6)
                         return false;
+                    // 开战前最后一道关：双方卡组都必须满足房主本地文件的赛制
+                    //（进房时已核对双方文件指纹一致，这里防御异常客户端/改卡）。
+                    if (format != null &&
+                        !string.Equals(format.Id, CustomFormats.UnlimitedId, StringComparison.OrdinalIgnoreCase) &&
+                        !CustomFormats.IsDeckCompliant(
+                            state.Deck.CardIds,
+                            format,
+                            state.Deck.ClanId,
+                            out string violation))
+                    {
+                        Plugin.Logger.LogWarning(
+                            $"[BattleSession] 对战被阻止：{entry.Key} 的卡组违反 " +
+                            $"赛制 {format.Id}：{violation}");
+                        return false;
+                    }
                 }
 
                 _hostPlayerId = hostPlayerId;
@@ -319,7 +743,15 @@ namespace Shadowbus.Server.Room
                     DateTime.UtcNow.Ticks.GetHashCode()) & int.MaxValue;
                 if (_battleSeed == 0)
                     _battleSeed = 1;
-                _hostFirst = new Random(_battleSeed).Next(2) == 0;
+                // 洗牌种子：从战斗种子派生，非 -1（-1 表示 XorShift 不激活）、非 0。
+                // 发给某玩家时 self=他自己的、oppo=对手的。
+                _hostIdxChangeSeed = new Random(_battleSeed ^ 0x1F2E3D4C).Next(1, int.MaxValue);
+                _guestIdxChangeSeed = new Random(_battleSeed ^ 0x5A6B7C8D).Next(1, int.MaxValue);
+                // 房主在准备界面选的先后攻（GameRoom.FirstTurnSelection，对齐客户端
+                // RoomConnectController.FirstTurn：1=随机、2=房主先攻、3=房主后攻）。
+                // 选了固定侧就不再掷随机；随机/未知值沿用战斗种子掷先攻。
+                _hostFirst = firstTurnSelection == 2 ||
+                    (firstTurnSelection != 3 && new Random(_battleSeed).Next(2) == 0);
                 // The native normal battle path chooses one field in the
                 // inclusive range 1..7. Generate it once per room battle so
                 // both views receive exactly the same field.
@@ -331,12 +763,38 @@ namespace Shadowbus.Server.Room
                 // SocketIoServer.CreateDeckData sends to the owning client.
                 _identities.Seed(true, _hostCards);
                 _identities.Seed(false, _guestCards);
+                // 新的一局：让「真实牌堆校正」的日志标记复位，每局都能核对一次。
+                BattleDeckBindingSync.ResetReporting();
+                // 费用申报的去重表同样按局复位（索引会被下一局复用）。
+                // PrivateStateAutoSync.Reset 内部会同时复位 HiddenCostSync 与
+                // HiddenPrivateCountSync 的记账，保持「精确通道 / 出站自检」同一份账。
+                PrivateStateAutoSync.Reset();
+                _arbiter.Reset();
+                // 登记为「当前活跃对局的登记表」，供主机进程内的索引交换观测补丁回写。
+                ActiveIdentities = _identities;
                 _hiddenCardStates.Reset();
                 // The whole reveal mechanism rests on this mapping being the
                 // same one each client received. Record it once so a mismatch
                 // can be diagnosed without patching the client.
                 LogDealtDeck("host", _hostCards);
                 LogDealtDeck("guest", _guestCards);
+
+                // 2026-10-10 新增：卡组长度安全网。
+                // `Seed(isHost, shuffledCards)` 用 `target[i + 1] = shuffledCards[i]`
+                // 建「索引→身份」表 ⇒ **卡组长度 = 索引表长度**。标准卡组 40 张，
+                // 若某一侧明显偏短（回放实测见过 17/40），索引 18..40 的身份就
+                // 完全未知 → 该侧暗置卡揭示时 TryResolve 失败 → 效果静默失败。
+                // 这里主动告警，避免它再被当成「同步玄学」。
+                if (_hostCards.Length < 30 || _guestCards.Length < 30)
+                {
+                    // 同 OnlineRuntime 的处理：自定义格式允许少于 40 张，那种情况下
+                    // 索引表 1..N 是完整的（N = 实际张数），不需要任何补齐。只有
+                    // 「上报的长度 < 客户端实际拥有的牌」才是真截断（历史事故 17/40）。
+                    Plugin.Logger.LogInfo(
+                        $"[CardIdentity] 卡组张数非标准：host={_hostCards.Length} 张、" +
+                        $"guest={_guestCards.Length} 张（标准 40，自定义格式可忽略）——" +
+                        "索引表按实际上报长度建立，1..N 完整；若怀疑丢牌请核对「卡组来源」日志。");
+                }
                 _hostMulligan = CreateMulliganState(
                     _hostCards.Length,
                     new Random(_battleSeed ^ 0x31415926));
@@ -353,10 +811,12 @@ namespace Shadowbus.Server.Room
         public bool TryBeginMatched(
             string hostPlayerId,
             string guestPlayerId,
-            CardMaster cardMaster)
+            CardMaster cardMaster,
+            int firstTurnSelection = 1,
+            CustomFormatDefinition format = null)
         {
             SetCardMaster(cardMaster);
-            return TryBeginMatched(hostPlayerId, guestPlayerId);
+            return TryBeginMatched(hostPlayerId, guestPlayerId, firstTurnSelection, format);
         }
 
         public bool TryGetBattleSetup(
@@ -413,12 +873,6 @@ namespace Shadowbus.Server.Room
             }
         }
 
-        public int GetBattleSeed()
-        {
-            lock (_sync)
-                return _battleSeed;
-        }
-
         private static int[] Shuffle(int[] source, Random random)
         {
             int[] result = source == null ? new int[0] : (int[])source.Clone();
@@ -441,7 +895,7 @@ namespace Shadowbus.Server.Room
             for (int i = 0; i < cards.Length; i++)
                 parts.Add((i + 1) + "=" + cards[i]);
             Plugin.Logger.LogInfo(
-                $"[CardIdentity] {RoomId} dealt {role} deck: " +
+                $"[CardIdentity] {RoomId} 已发放 {role} 卡组：" +
                 string.Join(" ", parts.ToArray()));
         }
 
@@ -695,6 +1149,33 @@ namespace Shadowbus.Server.Room
             return null;
         }
 
+        /// <summary>
+        /// 取某玩家的洗牌种子：selfSeed = 他自己的 idxChangeSeed，opponentSeed = 对手的。
+        /// 随 Deal/Ready 下发给对应客户端，两端据此对同一副牌做一致的确定性洗牌。
+        /// 未开战（种子为 0）或玩家不属于本房间时返回 false。
+        /// </summary>
+        public bool TryGetIdxChangeSeeds(string playerId, out int selfSeed, out int opponentSeed)
+        {
+            lock (_sync)
+            {
+                if (string.Equals(playerId, _hostPlayerId, StringComparison.Ordinal))
+                {
+                    selfSeed = _hostIdxChangeSeed;
+                    opponentSeed = _guestIdxChangeSeed;
+                    return _hostIdxChangeSeed != 0;
+                }
+                if (string.Equals(playerId, _guestPlayerId, StringComparison.Ordinal))
+                {
+                    selfSeed = _guestIdxChangeSeed;
+                    opponentSeed = _hostIdxChangeSeed;
+                    return _guestIdxChangeSeed != 0;
+                }
+                selfSeed = 0;
+                opponentSeed = 0;
+                return false;
+            }
+        }
+
         public RoutedMessage Accept(
             string sourcePlayerId,
             string targetPlayerId,
@@ -780,8 +1261,24 @@ namespace Shadowbus.Server.Room
                 return message;
             }
 
+            // 每次改写前先把双方的真实牌堆绑定拉进账本。
+            //
+            // 服务端 Seed 时用 `_battleSeed ^ 0x13579BDF` 自己洗了一遍，而客户端的
+            // AddToDeck 在 `IsMulliganEnd=false` 时**根本不洗牌**（只做 DeckCardList.Add），
+            // 换牌结束才由 AddToDeckCardIndexChange 做索引交换 —— 两端顺序从第一张起就不同。
+            // 洗牌算法在客户端、服务端无从复刻，所以这里直接把「主机进程里双方牌堆的真实
+            // Index→CardId」收进账本：主机进程同时在模拟两副牌，它是唯一掌握真相的位置。
+            // 摆在揭示之前主动拉一次，就不依赖 AddToDeck 触发时 ActiveIdentities 是否就绪。
+            BattleDeckBindingSync.SyncAll();
+
             JObject clone = (JObject)data.DeepClone();
             string uri = clone["uri"]?.Value<string>();
+
+            // 双端状态交叉仲裁：在任何改写之前先看原样的 battleCode ——
+            // 它是发送端对自己（含「我看到的对手」）的完整自述，只有服务器能
+            // 同时拿到双方的，从而做「A 眼中的 B vs B 自己」的交叉比对。
+            _arbiter.Observe(clone, sourceIsHost, RoomId, uri);
+
             if (string.Equals(uri, "ChatStamp", StringComparison.Ordinal))
             {
                 // The sender uses the request field `stamp`; the native
@@ -811,8 +1308,8 @@ namespace Shadowbus.Server.Room
                 if (revealed > 0)
                 {
                     Plugin.Logger.LogInfo(
-                        $"[BattleSession] {RoomId} {uri}: revealed {revealed} hidden card(s) " +
-                        $"from {(sourceIsHost ? "host" : "guest")}");
+                        $"[BattleSession] {RoomId} {uri}：揭示 {revealed} 张隐藏卡 " +
+                        $"来自 {(sourceIsHost ? "host" : "guest")}");
                 }
 
                 // A hidden card's own when_play_other cost change is omitted
@@ -820,7 +1317,7 @@ namespace Shadowbus.Server.Room
                 // official server responsibility while the played card and
                 // the resident cards are still in their pre-move hand state.
                 if (string.Equals(uri, "PlayActions", StringComparison.Ordinal) &&
-                    TryGetInt(clone["playIdx"], out int playedIndex) && playedIndex > 0)
+                    BattleMessageSemantics.TryGetInt(clone["playIdx"], out int playedIndex) && playedIndex > 0)
                 {
                     int residentAlters = _identities.ApplyHandResidentCostRules(
                         sourceIsHost,
@@ -829,9 +1326,9 @@ namespace Shadowbus.Server.Room
                     if (residentAlters > 0)
                     {
                         Plugin.Logger.LogInfo(
-                            $"[BattleSession] {RoomId} {uri}: applied " +
-                            $"{residentAlters} hidden hand resident cost change(s) " +
-                            $"from {(sourceIsHost ? "host" : "guest")}");
+                            $"[BattleSession] {RoomId} {uri}：应用了 " +
+                            $"{residentAlters} 个隐藏手牌驻留费用变更 " +
+                            $"来自 {(sourceIsHost ? "host" : "guest")}");
                     }
                 }
 
@@ -848,18 +1345,31 @@ namespace Shadowbus.Server.Room
                 if (metamorphosed > 0)
                 {
                     Plugin.Logger.LogInfo(
-                        $"[BattleSession] {RoomId} {uri}: updated " +
-                        $"{metamorphosed} transformed card identity(ies) " +
-                        $"from {(sourceIsHost ? "host" : "guest")}");
+                        $"[BattleSession] {RoomId} {uri}：更新了 " +
+                        $"{metamorphosed} 个变身卡身份 " +
+                        $"来自 {(sourceIsHost ? "host" : "guest")}");
+                }
+
+                // 变身入表之后再救一次 playIdx：结晶/激奏打出的卡身份常由这条
+                // 消息自己的 metamorphose 首次确立，早前的注入只能给暗置占位符。
+                int upgraded = HiddenCardRevealer.UpgradeResolvedPlay(
+                    clone,
+                    sourceIsHost,
+                    _identities);
+                if (upgraded > 0)
+                {
+                    Plugin.Logger.LogInfo(
+                        $"[BattleSession] {RoomId} {uri}：打出卡占位符已升级为明牌 " +
+                        $"来自 {(sourceIsHost ? "host" : "guest")}");
                 }
 
                 int bridgedConditions = HiddenConditionBridge.Inject(clone);
                 if (bridgedConditions > 0)
                 {
                     Plugin.Logger.LogInfo(
-                        $"[BattleSession] {RoomId} {uri}: bridged " +
-                        $"{bridgedConditions} hidden condition result(s) " +
-                        $"from {(sourceIsHost ? "host" : "guest")}");
+                        $"[BattleSession] {RoomId} {uri}：桥接了 " +
+                        $"{bridgedConditions} 个隐藏条件结果 " +
+                        $"来自 {(sourceIsHost ? "host" : "guest")}");
                 }
 
                 int bridgedAlters = HiddenAlterBridge.Inject(
@@ -871,15 +1381,56 @@ namespace Shadowbus.Server.Room
                 if (bridgedAlters > 0)
                 {
                     Plugin.Logger.LogInfo(
-                        $"[BattleSession] {RoomId} {uri}: bridged " +
-                        $"{bridgedAlters} hidden state alter(s) " +
-                        $"from {(sourceIsHost ? "host" : "guest")}");
+                        $"[BattleSession] {RoomId} {uri}：桥接了 " +
+                        $"{bridgedAlters} 个隐藏状态变更 " +
+                        $"来自 {(sourceIsHost ? "host" : "guest")}");
                 }
 
                 // Both uList and orderList.move describe authoritative zone
                 // transitions. Apply them only after the resident trigger has
                 // observed the hand state at the instant the card was played.
                 _identities.ApplyMessageZones(clone, sourceIsHost);
+
+                // 剔除过期的暗置区域声明：cardId<=0 且没有 to、而 from 又与权威区域
+                // 账本不符的条目，本质是「这张牌曾经在那个区」的旧快照。接收端照做会
+                // 把同一张牌再放进一个区，而本地同索引的旧卡没被清走 ⇒ GetCardPlaceState
+                // (:150090) 的 SingleOrDefault 抛「同索引多份」⇒ 整条 OperateMgr.PlayCard
+                // 中断、这一手被整条跳过。详见 DropStaleHiddenZoneClaims 注释。
+                // 卡宇宙一致性：这一手要打出的卡，若对端从未被告知过它存在，
+                // 先补一条诞生声明（详见 DeclareMissingPlayCard 注释）。必须排在
+                // 区域剔除之后、其他重写之前——它改的是 uList，而后续步骤会读它。
+                int births = HiddenCardRevealer.DeclareMissingPlayCard(
+                    clone, uri, sourceIsHost, _identities);
+                births += HiddenCardRevealer.DeclareMissingTargetCards(
+                    clone, uri, sourceIsHost, _identities);
+                births += HiddenCardRevealer.DeclareTransformProduct(
+                    clone, uri, sourceIsHost, _identities);
+                if (births > 0)
+                {
+                    Plugin.Logger.LogWarning(
+                        $"[BattleSession] {RoomId} {uri}：补了 {births} 条卡诞生声明" +
+                        $"（打出卡 + 目标）来自 {(sourceIsHost ? "host" : "guest")}");
+                }
+
+                int staleZones = HiddenCardRevealer.DropStaleHiddenZoneClaims(
+                    clone, sourceIsHost, _identities);
+                if (staleZones > 0)
+                {
+                    Plugin.Logger.LogWarning(
+                        $"[BattleSession] {RoomId} {uri}：剔除了 {staleZones} 条过期的暗置区域声明" +
+                        $" 来自 {(sourceIsHost ? "host" : "guest")}");
+                }
+
+                // 身份占位符只诊断、不删除（详见 EnforceResolvedIdentities 注释）：
+                // 接收端是按索引本地解析目标卡的，删条目反而可能把整条动作丢掉。
+                int enforced = HiddenCardRevealer.EnforceResolvedIdentities(
+                    clone, uri, sourceIsHost);
+                if (enforced > 0)
+                {
+                    Plugin.Logger.LogWarning(
+                        $"[BattleSession] {RoomId} {uri}：{enforced} 个公开占位符身份未解析" +
+                        $"（条目已保留，接收端按索引本地解析）来自 {(sourceIsHost ? "host" : "guest")}");
+                }
 
                 // The active client encodes targets from its own view. The
                 // stock opponent receiver consumes this result as
@@ -891,7 +1442,47 @@ namespace Shadowbus.Server.Room
                     clone.Remove("targetList");
                 }
 
+                // 官方服务端专有字段：knownList 必须排在 uList 之前。
+                // 接收端 ConvertReciveDataToMakeData 按「字典顺序」逐个 case 解析；
+                // 而 MakeReceiveCardDataList 里有一段全局一次性的激奏/结晶契约：
+                //   if (!_isSettingMutationAfterCardId && IsAcceleratedOrCrystallize) {
+                //       _isSettingMutationAfterCardId = true;
+                //       mutationAfterCardId = list[0].CardId;
+                //       list[0].CardId = transformBeforeCardId;
+                //   }
+                // 非空 uList 同样会调用 MakeReceiveCardDataList，因此它会「抢走」这把
+                // 一次性锁，把 mutationAfterCardId 覆写成 uList 首条的 CardId；随后
+                // knownList 再解析时锁已被吃掉，激奏契约失效 → 接收端
+                // OperateReceiveChecker 判 Mutation MistakeID → 整条激奏被打出拒绝。
+                // 原版客户端从不写 knownList（由官方服务端补），我们的 Inject 是新建
+                // 键，JObject 会把它追加到末尾（uList 之后），必须在这里挪回来。
+                EnsureKnownListBeforeUList(clone, uri, sourceIsHost);
+
+                // 出站 = 对端一定会看到：把这些索引登记为「已声明过」，下次就不要
+                // 再为它们补诞生声明（重复建卡会让原生 SingleOrDefault 抛异常）。
+                HiddenCardRevealer.MarkDeclaredIndexes(clone, sourceIsHost, _identities);
+
+                // 可接收性预检：在发出去之前，用权威账本复算接收端会走的闸门，
+                // 缺什么就说什么（纯诊断，不改报文）。把「接收端静默丢弃」提前成
+                // 「服务器发送前已知」。见 ReceivabilityAudit 注释。
+                ReceivabilityAudit.Audit(clone, uri, sourceIsHost, _identities, RoomId);
+
+                // 管线末尾 dump 最终 knownList（含所有桥接写入的字段）。
+                // 复测时对照接收端 [HiddenDiag] 行即可判断「发送端写了什么、接收端怎么用」。
+                string knownDump = HiddenCardRevealer.DescribeKnownList(clone);
+                if (knownDump != null)
+                {
+                    Plugin.Logger.LogInfo(
+                        $"[BattleSession] {RoomId} {uri} 出站 knownList {knownDump}" +
+                        $" 来自 {(sourceIsHost ? "host" : "guest")}");
+                }
+
                 FlipBattlePerspective(clone);
+
+                // 阶段不变量校验（纯诊断）：管线跑完后逐条断言若干隐性契约
+                // （knownList 顺序、条目索引、isSelf 合法性、占位符泄漏）。
+                // 破坏即打 [Invariant] 告警——把「接收端静默错效果」变成可观测。
+                BattlePipelineInvariants.Verify(clone, uri, sourceIsHost);
             }
 
             // The source pubSeq is used for ACK/retry. The receiving stock
@@ -900,8 +1491,54 @@ namespace Shadowbus.Server.Room
             return clone;
         }
 
+        /// <summary>
+        /// 把 knownList 的 JProperty 挪到 uList 之前（若两者同时存在）。
+        /// 见 RewriteForReceiver 里的调用点注释：接收端按字典顺序解析，
+        /// 且 MakeReceiveCardDataList 的激奏/结晶契约是一把全局一次性锁，
+        /// 非空 uList 会抢走它。返回是否真的调整过顺序，供诊断使用。
+        /// </summary>
+        private static bool EnsureKnownListBeforeUList(
+            JObject clone,
+            string uri,
+            bool sourceIsHost)
+        {
+            JProperty knownProp = clone.Property("knownList");
+            JProperty uListProp = clone.Property("uList");
+            if (knownProp == null || uListProp == null)
+                return false;
+
+            // 一次遍历同时拿到两者的位置，避免 JProperty 引用比较的歧义。
+            int knownIndex = -1;
+            int uListIndex = -1;
+            int cursor = 0;
+            foreach (JProperty candidate in clone.Properties())
+            {
+                if (ReferenceEquals(candidate, knownProp))
+                    knownIndex = cursor;
+                else if (ReferenceEquals(candidate, uListProp))
+                    uListIndex = cursor;
+                cursor++;
+            }
+            if (knownIndex < 0 || uListIndex < 0 || uListIndex > knownIndex)
+                return false;
+
+            // 注意：直接 uListProp.AddBeforeSelf(knownProp) 会让 Json.NET 把
+            // 「仍有父节点」的 knownProp 克隆一份插入，结果 knownList 键重复。
+            // 必须先把 knownList 从对象里摘下来，再插入。
+            knownProp.Remove();
+            uListProp.AddBeforeSelf(knownProp);
+
+            Plugin.Logger.LogInfo(
+                $"[BattleSession] {uri}：已把 knownList 调整到 uList 之前 " +
+                $"来自 {(sourceIsHost ? "host" : "guest")}");
+            return true;
+        }
+
         private static bool IsBattleViewMessage(string uri)
         {
+            // 注意：JudgeResult 有意不在白名单——它由 HandleJudgeResult 在服务端
+            // 消费，胜负经服务端生成的 BattleFinish 下发。若把它加进来直通转发，
+            // 会跳过对手视角翻转。RecoveryEnd 载荷为 null，直通无副作用。
             if (string.IsNullOrEmpty(uri))
                 return false;
 
@@ -913,6 +1550,9 @@ namespace Shadowbus.Server.Room
                 case "TurnEnd":
                 case "TurnEndFinal":
                 case "Judge":
+                // Echo 留在名单里只作防御：它是「客户端 ↔ 服务器」的纯回执，
+                // 已在转发入口被 SocketIoServer.NonRelayedClientUris 拦截，
+                // 正常情况下根本走不到这里（见该集合的注释）。
                 case "Echo":
                 case "BattleFinish":
                 case "Retire":
@@ -920,12 +1560,6 @@ namespace Shadowbus.Server.Room
                 default:
                     return false;
             }
-        }
-
-        private static bool TryGetInt(JToken value, out int result)
-        {
-            result = 0;
-            return value != null && int.TryParse(value.ToString(), out result);
         }
 
         private static void FlipBattlePerspective(JToken value)
@@ -944,7 +1578,7 @@ namespace Shadowbus.Server.Room
                     }
                     if (string.Equals(property.Name, "isSelf", StringComparison.Ordinal))
                     {
-                        if (TryGetInt(property.Value, out int side) && (side == 0 || side == 1))
+                        if (BattleMessageSemantics.TryGetInt(property.Value, out int side) && (side == 0 || side == 1))
                             property.Value = side == 0 ? 1 : 0;
                         continue;
                     }
@@ -969,20 +1603,6 @@ namespace Shadowbus.Server.Room
                 foreach (SequenceBridge bridge in _bridges.Values)
                     if (bridge.MarkDelivered(message))
                         return;
-            }
-        }
-
-        public IList<RoutedMessage> TakePending(
-            string sourcePlayerId,
-            string targetPlayerId,
-            string eventName)
-        {
-            StreamKey key = new StreamKey(sourcePlayerId, targetPlayerId, eventName);
-            lock (_sync)
-            {
-                return _bridges.TryGetValue(key, out SequenceBridge bridge)
-                    ? bridge.TakePending()
-                    : new List<RoutedMessage>();
             }
         }
 
@@ -1022,26 +1642,7 @@ namespace Shadowbus.Server.Room
             }
         }
 
-        public void MarkDeliveredForTarget(
-            string targetPlayerId,
-            string eventName,
-            int sourceSequence)
-        {
-            if (string.IsNullOrEmpty(targetPlayerId) || sourceSequence <= 0)
-                return;
 
-            lock (_sync)
-            {
-                foreach (KeyValuePair<StreamKey, SequenceBridge> pair in _bridges)
-                {
-                    if (pair.Key.TargetPlayerId == targetPlayerId &&
-                        pair.Key.EventName == (eventName ?? string.Empty))
-                    {
-                        pair.Value.MarkDelivered(sourceSequence);
-                    }
-                }
-            }
-        }
 
         private readonly struct StreamKey : IEquatable<StreamKey>
         {
@@ -1156,6 +1757,10 @@ namespace Shadowbus.Server.Room
             new Dictionary<int, RoutedMessage>();
         private readonly Queue<RoutedMessage> _pending =
             new Queue<RoutedMessage>();
+        // 待发队列按字节设上限：对手 socket 已死时可靠帧会一直留在队列等重连，
+        // 没有上限的话，房内一条 16MB 大帧 × 无限灌入 = 宿主进程内存耗尽。
+        private const long MaxPendingBytes = 64L * 1024L * 1024L;
+        private long _pendingBytes;
         private int _lastSourceSequence;
         private int _nextDeliverySequence = 1;
         private long _order;
@@ -1228,7 +1833,7 @@ namespace Shadowbus.Server.Room
                 ++_order);
 
             _history[sourceSequence] = routed;
-            _pending.Enqueue(routed);
+            TrackPending(routed);
             _lastSourceSequence = Math.Max(_lastSourceSequence, sourceSequence);
             TrimHistory();
             return routed;
@@ -1260,8 +1865,32 @@ namespace Shadowbus.Server.Room
                 true,
                 false,
                 ++_order);
-            _pending.Enqueue(routed);
+            TrackPending(routed);
             return routed;
+        }
+
+        /// <summary>
+        /// 待发队列按字节设上限（64MB）：对手 socket 已死时可靠帧会一直留在队列
+        /// 等重连，房内恶意大帧无限灌入本可撑爆宿主进程内存。超限时丢最旧帧并
+        /// 告警——丢弃会产生序列号空洞（对端恢复后会停等该帧），但能走到这一步
+        /// 的只有"对端长期收不动+持续灌帧"的病态场景，保进程优先。
+        /// </summary>
+        private void TrackPending(RoutedMessage routed)
+        {
+            _pending.Enqueue(routed);
+            if (_pending.Count == 0)
+                return;
+            long totalBytes = 0;
+            foreach (RoutedMessage message in _pending)
+                totalBytes += message.Payload?.LongLength ?? 0;
+            while (totalBytes > MaxPendingBytes && _pending.Count > 0)
+            {
+                RoutedMessage dropped = _pending.Dequeue();
+                totalBytes -= dropped.Payload?.LongLength ?? 0;
+                Plugin.Logger.LogWarning(
+                    $"[BattleSession] 桥 {_eventName} 待发队列超过 {MaxPendingBytes / (1024L * 1024L)}MB，" +
+                    $"丢弃最旧帧 deliverySeq={dropped.DeliverySequence}");
+            }
         }
 
         public IList<RoutedMessage> TakePending()
