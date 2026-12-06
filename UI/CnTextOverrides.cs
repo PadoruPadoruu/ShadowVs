@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using Cute;
@@ -341,24 +341,96 @@ namespace Shadowbus
         private static Dictionary<string, Dictionary<string, string>> ReadSet(string language)
         {
             string path = Path.Combine(PathHelper.LanguageTextPath, language + ".json");
-            if (!File.Exists(path))
+            if (File.Exists(path))
             {
-                if (!_warnedAboutFile && !File.Exists(path))
+                try
                 {
-                    _warnedAboutFile = true;
+                    return JsonConvert.DeserializeObject<Dictionary<string, Dictionary<string, string>>>(
+                        File.ReadAllText(path));
                 }
-
-                return null;
+                catch (Exception exception)
+                {
+                    Plugin.Logger.LogWarning($"[TextOverride] 读取 '{path}' 失败：{exception.Message}");
+                    return null;
+                }
             }
 
+            // Fallback: if monolithic <lang>.json has not been merged yet, load split chunks from <LanguageTextPath>/<lang>/*.json.
+            string chunkDir = Path.Combine(PathHelper.LanguageTextPath, language);
+            if (Directory.Exists(chunkDir))
+            {
+                return ReadChunkDirectory(chunkDir, language);
+            }
+
+            if (!_warnedAboutFile)
+            {
+                _warnedAboutFile = true;
+            }
+
+            return null;
+        }
+
+        private static Dictionary<string, Dictionary<string, string>> ReadChunkDirectory(
+            string chunkDir,
+            string language)
+        {
             try
             {
-                return JsonConvert.DeserializeObject<Dictionary<string, Dictionary<string, string>>>(
-                    File.ReadAllText(path));
+                string[] files = Directory.GetFiles(chunkDir, "*.json", SearchOption.TopDirectoryOnly);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+
+                var merged = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+                int chunkCount = 0;
+
+                foreach (string file in files)
+                {
+                    string fileName = Path.GetFileName(file);
+                    if (string.Equals(fileName, "manifest.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var chunk = JsonConvert.DeserializeObject<Dictionary<string, Dictionary<string, string>>>(
+                        File.ReadAllText(file));
+                    if (chunk == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (KeyValuePair<string, Dictionary<string, string>> tablePair in chunk)
+                    {
+                        if (tablePair.Value == null)
+                        {
+                            continue;
+                        }
+
+                        if (!merged.TryGetValue(tablePair.Key, out Dictionary<string, string> target))
+                        {
+                            target = new Dictionary<string, string>(StringComparer.Ordinal);
+                            merged[tablePair.Key] = target;
+                        }
+
+                        foreach (KeyValuePair<string, string> entry in tablePair.Value)
+                        {
+                            target[entry.Key] = entry.Value;
+                        }
+                    }
+
+                    chunkCount++;
+                }
+
+                if (chunkCount == 0)
+                {
+                    return null;
+                }
+
+                Plugin.Logger.LogInfo(
+                    $"[TextOverride] 已从分片目录 '{chunkDir}' 合并加载 {language}（{chunkCount} 个分片，{merged.Count} 张表）。");
+                return merged;
             }
             catch (Exception exception)
             {
-                Plugin.Logger.LogWarning($"[TextOverride] 读取 '{path}' 失败：{exception.Message}");
+                Plugin.Logger.LogWarning($"[TextOverride] 读取分片目录 '{chunkDir}' 失败：{exception.Message}");
                 return null;
             }
         }

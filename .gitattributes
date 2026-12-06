@@ -61,3 +61,7 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Keep split localization JSON chunks strictly LF so manifest SHA-256 hashes match across Windows/Linux/macOS
+Resources/text/**/*.json text eol=lf
+_tools/*.bat text eol=crlf

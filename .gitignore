@@ -376,8 +376,19 @@ Shadowverse.local.props
 # 项目纪律：数据/脚本/报告产物一律放 D:\Games\Shadowbus-dev\，不进仓库。
 # 下面两项是历史事故防线：脚本曾以相对路径把 text 覆盖层误写进仓库根；
 # DeepSeek harness 的会话残留文件也已归档至 dev\migration\dsh\。
-Resources/
+# 例外：允许提交拆分后的小分片 Resources/text/chs/ 与 Resources/text/cht/，
+# 合并生成的大文件 Resources/text/chs.json、cht.json 与其他大资源仍保持忽略。
+Resources/*
+!Resources/text/
+Resources/text/*
+!Resources/text/chs/
+!Resources/text/cht/
 .dsh-*
+
+# 本地运行期生成的查询发现积压（保留 README.md）
+Mods/DiscoveryBacklog/backlog.json
+Mods/DiscoveryBacklog/events.jsonl
+Mods/DiscoveryBacklog/tasks/
 
 # 本地 AI 工作记忆（跨会话交接用，只在本机保留）
 .workbuddy-ai/
