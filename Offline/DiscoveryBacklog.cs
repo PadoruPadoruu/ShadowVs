@@ -435,7 +435,7 @@ namespace Shadowbus
         {
             try
             {
-                return SceneManager.GetActiveScene().name ?? string.Empty;
+                return UnityEngine.SceneManagement.SceneManager.GetActiveScene().name ?? string.Empty;
             }
             catch
             {
